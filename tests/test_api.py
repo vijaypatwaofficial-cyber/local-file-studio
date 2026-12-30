@@ -1,0 +1,155 @@
+import io
+import random
+import time
+
+from fastapi.testclient import TestClient
+from PIL import Image
+from pptx import Presentation
+from pptx.util import Inches
+
+from app.config import Settings
+from app.main import create_app
+
+
+def _make_png_bytes(w=500, h=360) -> bytes:
+    rng = random.Random(9)
+    raw = bytes(rng.randrange(0, 256) for _ in range(w * h * 3))
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (w, h), raw).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_pptx_bytes() -> bytes:
+    prs = Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[6])
+    tb = s.shapes.add_textbox(Inches(1), Inches(1), Inches(6), Inches(1.5))
+    tb.text_frame.text = "API Integration Deck • ₹999"
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def _poll_job(client: TestClient, job_id: str, timeout: float = 10.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        resp = client.get(f"/api/jobs/{job_id}")
+        assert resp.status_code == 200
+        data = resp.json()
+        if data["status"] in {"completed", "partial", "failed"}:
+            return data
+        time.sleep(0.05)
+    raise TimeoutError("Timed out polling job")
+
+
+def test_health_and_offline_csp_headers(tmp_path):
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app) as client:
+        h = client.get("/api/health")
+        assert h.status_code == 200
+        body = h.json()
+        assert body["status"] == "ok"
+        assert body["local_only"] is True
+        assert "pdf" in body["supported_conversions"]
+
+        root = client.get("/")
+        assert root.status_code == 200
+        csp = root.headers.get("content-security-policy", "")
+        assert "default-src 'self'" in csp
+        assert root.headers.get("x-content-type-options") == "nosniff"
+
+
+def test_full_stage_estimate_convert_chain_zip_and_cleanup(tmp_path):
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app) as client:
+        png_bytes = _make_png_bytes(550, 380)
+        pptx_bytes = _make_pptx_bytes()
+
+        stage_resp = client.post(
+            "/api/stage",
+            files=[
+                ("files", ("photo.png", png_bytes, "image/png")),
+                ("files", ("deck.pptx", pptx_bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation")),
+            ],
+        )
+        assert stage_resp.status_code == 200
+        staged = stage_resp.json()
+        batch_id = staged["batch_id"]
+        assert len(staged["files"]) == 2
+
+        est_resp = client.post(
+            "/api/estimate",
+            json={
+                "batch_id": batch_id,
+                "target_bytes": 140_000,
+                "scope": "each_file",
+                "convert_to_pdf": True,
+            },
+        )
+        assert est_resp.status_code == 200
+        est = est_resp.json()
+        assert len(est["items"]) == 2
+
+        job_resp = client.post(
+            "/api/jobs",
+            json={
+                "batch_id": batch_id,
+                "mode": "convert",
+                "target_format": "pdf",
+                "target_bytes": 140_000,
+            },
+        )
+        assert job_resp.status_code == 200
+        job_id = job_resp.json()["job_id"]
+        done = _poll_job(client, job_id)
+        assert done["status"] == "completed"
+        assert all(it["output_filename"].endswith(".pdf") for it in done["items"])
+        assert done["items"][0]["output_bytes"] <= 140_000
+
+        dl = client.get(f"/api/jobs/{job_id}/download/{done['items'][0]['output_file_id']}")
+        assert dl.status_code == 200
+        assert dl.content.startswith(b"%PDF")
+
+        dl_all = client.get(f"/api/jobs/{job_id}/download-all")
+        assert dl_all.status_code == 200
+        assert dl_all.content.startswith(b"PK")
+
+        # Promote output to staging and pack into ZIP
+        chain_resp = client.post(
+            "/api/stage/from-output",
+            json={"job_id": job_id, "file_id": done["items"][0]["output_file_id"]},
+        )
+        assert chain_resp.status_code == 200
+        chained_batch = chain_resp.json()["batch_id"]
+
+        zip_resp = client.post(
+            "/api/jobs",
+            json={"batch_id": chained_batch, "mode": "zip", "archive_name": "final.zip"},
+        )
+        zip_done = _poll_job(client, zip_resp.json()["job_id"])
+        assert zip_done["status"] == "completed"
+        assert zip_done["items"][0]["output_filename"] == "final.zip"
+
+        # Cleanup
+        cleanup_resp = client.post("/api/cleanup")
+        assert cleanup_resp.status_code == 200
+        assert cleanup_resp.json()["removed_entries"] >= 1
+
+
+def test_corrupt_upload_surfaces_per_item_error_without_500(tmp_path):
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app) as client:
+        st = client.post(
+            "/api/stage",
+            files=[("files", ("broken.pdf", b"not-a-pdf", "application/pdf"))],
+        )
+        assert st.status_code == 200
+        batch_id = st.json()["batch_id"]
+
+        job = client.post(
+            "/api/jobs",
+            json={"batch_id": batch_id, "mode": "compress", "preset": "medium"},
+        )
+        assert job.status_code == 200
+        done = _poll_job(client, job.json()["job_id"])
+        assert done["status"] == "failed"
+        assert done["items"][0]["error"] is not None

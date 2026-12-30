@@ -1,0 +1,333 @@
+"""FastAPI entrypoint, offline security headers, and local API routes for Local File Studio."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+import uvicorn
+
+from app.config import Settings, get_settings
+from app.engines.estimator import allocate_batch_budgets, estimate_file
+from app.engines.pdf_raster import detect_raster_backend
+from app.models import (
+    CleanupResponse,
+    EstimateItemResult,
+    EstimateRequest,
+    EstimateResponse,
+    FeasibilityStatus,
+    HealthResponse,
+    JobCreateRequest,
+    JobStatusResponse,
+    StageFromOutputRequest,
+    StageResponse,
+    TargetScope,
+)
+from app.services.jobs import JobManager
+from app.services.storage import SUPPORTED_TARGETS_BY_EXT, StorageManager
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+_CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self'; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure the FastAPI application."""
+    cfg = settings or get_settings()
+    storage = StorageManager(cfg)
+    jobs = JobManager(cfg, storage)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        stop_event = asyncio.Event()
+
+        async def _sweeper() -> None:
+            while not stop_event.is_set():
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=60.0)
+                except asyncio.TimeoutError:
+                    storage.purge_expired(
+                        cfg.job_ttl_seconds,
+                        active_job_ids=jobs.active_job_ids(),
+                        active_batch_ids=jobs.active_batch_ids(),
+                    )
+
+        task = asyncio.create_task(_sweeper())
+        try:
+            yield
+        finally:
+            stop_event.set()
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            jobs.shutdown()
+
+    application = FastAPI(
+        title="Local File Studio",
+        version="0.1.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+    application.state.settings = cfg
+    application.state.storage = storage
+    application.state.jobs = jobs
+
+    @application.middleware("http")
+    async def _offline_security_headers(request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = _CSP_POLICY
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
+        return response
+
+    if STATIC_DIR.exists():
+        application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @application.get("/", response_class=HTMLResponse)
+    async def index() -> Response:
+        index_file = STATIC_DIR / "index.html"
+        if index_file.exists():
+            return FileResponse(index_file, media_type="text/html; charset=utf-8")
+        return HTMLResponse("<!doctype html><html><body><h1>Local File Studio</h1></body></html>")
+
+    @application.get("/manifest.json")
+    async def manifest() -> Response:
+        manifest_file = STATIC_DIR / "manifest.json"
+        if not manifest_file.exists():
+            raise HTTPException(status_code=404, detail="Manifest not found")
+        return FileResponse(manifest_file, media_type="application/manifest+json")
+
+    @application.get("/sw.js")
+    async def service_worker() -> Response:
+        sw_file = STATIC_DIR / "sw.js"
+        if not sw_file.exists():
+            raise HTTPException(status_code=404, detail="Service worker not found")
+        return FileResponse(sw_file, media_type="application/javascript")
+
+    @application.get("/api/health", response_model=HealthResponse)
+    async def health() -> HealthResponse:
+        return HealthResponse(
+            status="ok",
+            local_only=cfg.host in {"127.0.0.1", "localhost", "::1"},
+            bind_host=f"{cfg.host}:{cfg.port}",
+            raster_backend=detect_raster_backend(),
+            disk_usage_bytes=storage.disk_usage_bytes(),
+            supported_conversions=SUPPORTED_TARGETS_BY_EXT,
+        )
+
+    @application.post("/api/stage", response_model=StageResponse)
+    async def stage_uploads(
+        files: list[UploadFile] = File(...),
+        batch_id: str | None = Form(default=None),
+    ) -> StageResponse:
+        payloads: list[tuple[str, bytes]] = []
+        for up in files:
+            data = await up.read()
+            payloads.append((up.filename or "file", data))
+        try:
+            batch = storage.stage_files(payloads, batch_id=batch_id)
+            return batch.to_response()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.post("/api/stage/from-output", response_model=StageResponse)
+    async def stage_from_output(req: StageFromOutputRequest) -> StageResponse:
+        try:
+            batch = jobs.promote_output_to_stage(req.job_id, req.file_id, target_batch_id=req.batch_id)
+            return batch.to_response()
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.post("/api/estimate", response_model=EstimateResponse)
+    async def estimate(req: EstimateRequest) -> EstimateResponse:
+        try:
+            records = storage.resolve_batch_files(req.batch_id, req.file_ids)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        preset_val = req.preset.value if req.preset else None
+        if req.scope == TargetScope.TOTAL_BATCH:
+            batch_est = allocate_batch_budgets(
+                [r.path for r in records],
+                total_target_bytes=req.target_bytes,
+                preset=preset_val,
+                preserve_crisp_text=req.preserve_crisp_text,
+                convert_to_pdf=req.convert_to_pdf,
+                allow_image_format_fallback=req.allow_image_format_fallback,
+            )
+            items = [
+                EstimateItemResult(
+                    file_id=rec.info.file_id,
+                    filename=rec.info.filename,
+                    original_bytes=est.original_bytes,
+                    allocated_target_bytes=est.allocated_target_bytes,
+                    estimated_min_bytes=est.estimated_min_bytes,
+                    estimated_recommended_bytes=est.estimated_recommended_bytes,
+                    feasibility=est.feasibility,
+                    strategy_hint=est.strategy_hint,
+                )
+                for rec, est in zip(records, batch_est.items)
+            ]
+            return EstimateResponse(
+                batch_id=req.batch_id,
+                scope=req.scope,
+                items=items,
+                total_original_bytes=batch_est.total_original_bytes,
+                total_estimated_min_bytes=batch_est.total_estimated_min_bytes,
+                total_estimated_recommended_bytes=batch_est.total_estimated_recommended_bytes,
+                overall_feasibility=batch_est.overall_feasibility,
+                summary_hint=batch_est.summary_hint,
+            )
+
+        items = []
+        for rec in records:
+            est = estimate_file(
+                rec.path,
+                target_bytes=req.target_bytes,
+                preset=preset_val,
+                preserve_crisp_text=req.preserve_crisp_text,
+                convert_to_pdf=req.convert_to_pdf,
+                allow_image_format_fallback=req.allow_image_format_fallback,
+            )
+            items.append(
+                EstimateItemResult(
+                    file_id=rec.info.file_id,
+                    filename=rec.info.filename,
+                    original_bytes=est.original_bytes,
+                    allocated_target_bytes=est.allocated_target_bytes,
+                    estimated_min_bytes=est.estimated_min_bytes,
+                    estimated_recommended_bytes=est.estimated_recommended_bytes,
+                    feasibility=est.feasibility,
+                    strategy_hint=est.strategy_hint,
+                )
+            )
+
+        total_orig = sum(i.original_bytes for i in items)
+        total_min = sum(i.estimated_min_bytes for i in items)
+        total_rec = sum(i.estimated_recommended_bytes for i in items)
+        if not items:
+            overall = FeasibilityStatus.ACHIEVABLE
+            summary = "Add files to preview size estimates."
+        elif any(i.feasibility == FeasibilityStatus.BELOW_FLOOR for i in items):
+            overall = FeasibilityStatus.BELOW_FLOOR
+            summary = "One or more files sit below readable minimum for the requested target."
+        elif any(i.feasibility == FeasibilityStatus.TIGHT_QUALITY_TRADEOFF for i in items):
+            overall = FeasibilityStatus.TIGHT_QUALITY_TRADEOFF
+            summary = "Target is achievable with stronger image compression or downscaling."
+        elif all(i.feasibility == FeasibilityStatus.ALREADY_UNDER_TARGET for i in items):
+            overall = FeasibilityStatus.ALREADY_UNDER_TARGET
+            summary = "All files are already under your target limit."
+        else:
+            overall = FeasibilityStatus.ACHIEVABLE
+            summary = "All files fit cleanly within target."
+
+        return EstimateResponse(
+            batch_id=req.batch_id,
+            scope=req.scope,
+            items=items,
+            total_original_bytes=total_orig,
+            total_estimated_min_bytes=total_min,
+            total_estimated_recommended_bytes=total_rec,
+            overall_feasibility=overall,
+            summary_hint=summary,
+        )
+
+    @application.post("/api/jobs", response_model=JobStatusResponse)
+    async def create_job(req: JobCreateRequest) -> JobStatusResponse:
+        try:
+            return jobs.create_and_start_job(req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.get("/api/jobs/{job_id}", response_model=JobStatusResponse)
+    async def get_job_status(job_id: str) -> JobStatusResponse:
+        try:
+            return jobs.get_job(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.get("/api/jobs/{job_id}/download/{file_id}")
+    async def download_output(job_id: str, file_id: str) -> FileResponse:
+        try:
+            path, filename = jobs.get_output_file(job_id, file_id)
+            safe_dl_name = storage.sanitize_filename(filename.replace("/", "_"))
+            return FileResponse(path, filename=safe_dl_name)
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.get("/api/jobs/{job_id}/download-all")
+    async def download_all(job_id: str) -> FileResponse:
+        try:
+            bundle = jobs.build_batch_zip(job_id)
+            return FileResponse(bundle, filename=f"local-file-studio-{job_id}.zip", media_type="application/zip")
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.delete("/api/jobs/{job_id}")
+    async def delete_job(job_id: str) -> dict[str, bool]:
+        return {"deleted": jobs.delete_job(job_id)}
+
+    @application.delete("/api/stage/{batch_id}")
+    async def delete_batch(batch_id: str) -> dict[str, bool]:
+        return {"deleted": storage.delete_batch(batch_id)}
+
+    @application.post("/api/cleanup", response_model=CleanupResponse)
+    async def cleanup_idle() -> CleanupResponse:
+        removed = storage.clear_all_idle(
+            active_job_ids=jobs.active_job_ids(),
+            active_batch_ids=jobs.active_batch_ids(),
+        )
+        return CleanupResponse(removed_entries=removed, disk_usage_bytes=storage.disk_usage_bytes())
+
+    return application
+
+
+app = create_app()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run Local File Studio offline web engine")
+    cfg = get_settings()
+    parser.add_argument("--host", default=cfg.host, help="Bind host (default 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=cfg.port, help="Bind port (default 8000)")
+    args = parser.parse_args()
+    runtime_cfg = Settings(
+        host=args.host,
+        port=args.port,
+        workspace_tmp=cfg.workspace_tmp,
+        job_ttl_seconds=cfg.job_ttl_seconds,
+        max_zip_uncompressed_bytes=cfg.max_zip_uncompressed_bytes,
+        max_zip_ratio=cfg.max_zip_ratio,
+        min_dpi=cfg.min_dpi,
+        min_quality=cfg.min_quality,
+        max_workers=cfg.max_workers,
+        max_upload_file_bytes=cfg.max_upload_file_bytes,
+    )
+    uvicorn.run(create_app(runtime_cfg), host=args.host, port=args.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()
