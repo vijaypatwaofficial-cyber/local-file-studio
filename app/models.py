@@ -176,6 +176,7 @@ class JobStatusResponse(BaseModel):
     """Live status payload for an executing or completed batch job."""
 
     job_id: str
+    batch_id: str | None = None
     mode: JobMode
     status: str  # queued | running | completed | partial | failed
     progress: int

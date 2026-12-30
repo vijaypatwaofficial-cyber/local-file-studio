@@ -73,6 +73,7 @@ class JobManager:
         ready_count = sum(1 for it in job.items if it.status == "completed" and it.output_file_id)
         return JobStatusResponse(
             job_id=job.job_id,
+            batch_id=job.batch_id,
             mode=job.mode,
             status=job.status,
             progress=progress,

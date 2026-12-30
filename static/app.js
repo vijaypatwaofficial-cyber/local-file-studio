@@ -52,6 +52,8 @@ const state = {
   estimateTimer: null,
   estimateController: null,
   pollTimer: null,
+  previewUrls: [],
+  previewAbortController: null,
 };
 
 function $(id) {
@@ -1344,9 +1346,16 @@ function renderResults() {
     const info = document.createElement("div");
     info.className = "row-info";
 
-    const title = document.createElement("span");
-    title.className = "file-name";
-    title.title = outName;
+    const title = document.createElement(it.status === "completed" && it.output_file_id ? "button" : "span");
+    if (it.status === "completed" && it.output_file_id) {
+      title.type = "button";
+      title.className = "file-name file-name-btn";
+      title.title = `Click to preview ${outName}`;
+      title.addEventListener("click", () => openOutputPreview(job, it));
+    } else {
+      title.className = "file-name";
+      title.title = outName;
+    }
     title.textContent = truncateMiddle(outName, 34);
 
     const sub = document.createElement("span");
@@ -1364,12 +1373,22 @@ function renderResults() {
     const actions = document.createElement("div");
     actions.className = "row-actions";
     if (it.status === "completed" && it.output_file_id) {
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "preview-btn";
+      prevBtn.title = `Preview ${outName}`;
+      prevBtn.appendChild(createEyeIcon());
+      const prevLbl = document.createElement("span");
+      prevLbl.textContent = "Preview";
+      prevBtn.appendChild(prevLbl);
+      prevBtn.addEventListener("click", () => openOutputPreview(job, it));
+
       const dl = document.createElement("a");
       dl.className = "primary-btn-sm";
       dl.href = `/api/jobs/${job.job_id}/download/${it.output_file_id}`;
       dl.download = it.output_filename || "output";
       dl.textContent = "Save";
-      actions.appendChild(dl);
+      actions.append(prevBtn, dl);
     }
 
     main.append(ident, actions);
@@ -1625,6 +1644,373 @@ function pollJob(jobId) {
   }, 180);
 }
 
+// =========================================================================
+// 100% Offline In-App Preview Modal (Blob URLs + Strict Memory Cleanup)
+// =========================================================================
+
+function createEyeIcon() {
+  const ns = $("theme-icon-sun").namespaceURI;
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z");
+  const circle = document.createElementNS(ns, "circle");
+  circle.setAttribute("cx", "12");
+  circle.setAttribute("cy", "12");
+  circle.setAttribute("r", "3");
+  svg.append(path, circle);
+  return svg;
+}
+
+function createTrackedBlobUrl(blob) {
+  const url = URL.createObjectURL(blob);
+  state.previewUrls.push(url);
+  return url;
+}
+
+function cleanupPreviewMedia() {
+  if (state.previewAbortController) {
+    state.previewAbortController.abort();
+    state.previewAbortController = null;
+  }
+  const body = $("preview-body");
+  if (body) {
+    body.querySelectorAll("iframe").forEach((fr) => {
+      try { fr.src = "about:blank"; } catch {}
+    });
+    body.querySelectorAll("img").forEach((im) => {
+      try { im.removeAttribute("src"); } catch {}
+    });
+    body.innerHTML = "";
+  }
+  if (state.previewUrls.length) {
+    for (const url of state.previewUrls) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    state.previewUrls = [];
+  }
+}
+
+function closePreviewModal() {
+  cleanupPreviewMedia();
+  const modal = $("preview-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function renderPreviewFallback(body, outName, downloadUrl, message) {
+  body.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.className = "preview-fallback";
+  const h = document.createElement("h4");
+  h.textContent = "Preview unavailable for this format";
+  const p = document.createElement("p");
+  p.textContent = message || `Local inline preview is not available for "${outName}". Save the file to open it in your system app.`;
+  const save = document.createElement("a");
+  save.className = "primary-btn-sm";
+  save.href = downloadUrl;
+  save.download = outName;
+  save.textContent = "Save File";
+  wrap.append(h, p, save);
+  body.appendChild(wrap);
+}
+
+function renderImageComparison(body, { afterUrl, beforeUrl, originalBytes, outputBytes, savedPercent }) {
+  body.innerHTML = "";
+  let viewMode = beforeUrl ? "split" : "after"; // split | before | after
+  let zoomMode = "fit"; // fit | actual
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "preview-img-toolbar";
+
+  const leftGroup = document.createElement("div");
+  leftGroup.className = "preview-toolbar-group";
+  if (beforeUrl) {
+    const viewSeg = document.createElement("div");
+    viewSeg.className = "preview-seg";
+    [
+      ["split", "Before vs. After"],
+      ["before", "Before (Original)"],
+      ["after", "After (Compressed)"],
+    ].forEach(([modeId, label]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `preview-seg-btn${viewMode === modeId ? " active" : ""}`;
+      btn.textContent = label;
+      btn.dataset.previewView = modeId;
+      btn.addEventListener("click", () => {
+        viewMode = modeId;
+        viewSeg.querySelectorAll(".preview-seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.previewView === modeId));
+        applyStageLayout();
+      });
+      viewSeg.appendChild(btn);
+    });
+    leftGroup.appendChild(viewSeg);
+  } else {
+    const lbl = document.createElement("span");
+    lbl.className = "panel-note";
+    lbl.textContent = "Output image preview";
+    leftGroup.appendChild(lbl);
+  }
+
+  const rightGroup = document.createElement("div");
+  rightGroup.className = "preview-toolbar-group";
+  const zoomSeg = document.createElement("div");
+  zoomSeg.className = "preview-seg";
+  [
+    ["fit", "Fit to Screen"],
+    ["actual", "100% Zoom"],
+  ].forEach(([zId, label]) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `preview-seg-btn${zoomMode === zId ? " active" : ""}`;
+    btn.textContent = label;
+    btn.dataset.previewZoom = zId;
+    btn.addEventListener("click", () => {
+      zoomMode = zId;
+      zoomSeg.querySelectorAll(".preview-seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.previewZoom === zId));
+      applyStageLayout();
+    });
+    zoomSeg.appendChild(btn);
+  });
+  rightGroup.appendChild(zoomSeg);
+  toolbar.append(leftGroup, rightGroup);
+
+  const stage = document.createElement("div");
+  stage.className = "preview-img-stage";
+
+  const makePane = (heading, metaText, srcUrl) => {
+    const pane = document.createElement("div");
+    pane.className = "preview-img-pane";
+    const head = document.createElement("div");
+    head.className = "preview-pane-head";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = heading;
+    const sizeSpan = document.createElement("span");
+    sizeSpan.className = "mono-num";
+    sizeSpan.textContent = metaText;
+    head.append(titleSpan, sizeSpan);
+
+    const canvas = document.createElement("div");
+    canvas.className = "preview-pane-canvas";
+    const img = document.createElement("img");
+    img.alt = heading;
+    img.src = srcUrl;
+    img.addEventListener("load", () => {
+      sizeSpan.textContent = `${metaText} · ${img.naturalWidth}×${img.naturalHeight}`;
+    });
+    canvas.appendChild(img);
+    pane.append(head, canvas);
+    return pane;
+  };
+
+  const beforePane = beforeUrl ? makePane("Before · Original", formatBytes(originalBytes), beforeUrl) : null;
+  const pctStr = savedPercent > 0 ? ` (-${savedPercent}%)` : "";
+  const afterPane = makePane("After · Output", `${formatBytes(outputBytes)}${pctStr}`, afterUrl);
+
+  function applyStageLayout() {
+    stage.classList.toggle("mode-split", viewMode === "split" && Boolean(beforePane));
+    stage.classList.toggle("mode-single", !(viewMode === "split" && Boolean(beforePane)));
+    stage.classList.toggle("zoom-actual", zoomMode === "actual");
+    stage.innerHTML = "";
+    if (viewMode === "split" && beforePane) {
+      stage.append(beforePane, afterPane);
+    } else if (viewMode === "before" && beforePane) {
+      stage.append(beforePane);
+    } else {
+      stage.append(afterPane);
+    }
+  }
+
+  applyStageLayout();
+  body.append(toolbar, stage);
+}
+
+function renderZipPreview(body, info) {
+  body.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.className = "preview-zip-wrap";
+
+  const summary = document.createElement("div");
+  summary.className = "preview-zip-summary";
+  const entries = info.entries || [];
+  const totalUncomp = entries.reduce((acc, e) => acc + (e.uncompressed_size || 0), 0);
+  const totalComp = entries.reduce((acc, e) => acc + (e.compressed_size || 0), 0);
+  summary.textContent = `${info.total_entries} entr${info.total_entries === 1 ? "y" : "ies"} · Raw ${formatBytes(totalUncomp)} → Packed ${formatBytes(totalComp)}${info.truncated ? " (showing first 500)" : ""}`;
+  wrap.appendChild(summary);
+
+  const table = document.createElement("table");
+  table.className = "preview-zip-table";
+  const thead = document.createElement("thead");
+  const hrow = document.createElement("tr");
+  ["Archive Entry", "Uncompressed", "Compressed"].forEach((col, i) => {
+    const th = document.createElement("th");
+    if (i > 0) th.className = "num";
+    th.textContent = col;
+    hrow.appendChild(th);
+  });
+  thead.appendChild(hrow);
+
+  const tbody = document.createElement("tbody");
+  entries.forEach((entry) => {
+    const tr = document.createElement("tr");
+    const tdName = document.createElement("td");
+    tdName.title = entry.name;
+    tdName.textContent = entry.is_dir ? `[DIR] ${entry.name}` : entry.name;
+    const tdRaw = document.createElement("td");
+    tdRaw.className = "num";
+    tdRaw.textContent = entry.is_dir ? "—" : formatBytes(entry.uncompressed_size);
+    const tdComp = document.createElement("td");
+    tdComp.className = "num";
+    tdComp.textContent = entry.is_dir ? "—" : formatBytes(entry.compressed_size);
+    tr.append(tdName, tdRaw, tdComp);
+    tbody.appendChild(tr);
+  });
+  table.append(thead, tbody);
+  wrap.appendChild(table);
+  body.appendChild(wrap);
+}
+
+async function openOutputPreview(job, item) {
+  cleanupPreviewMedia();
+  const modal = $("preview-modal");
+  const body = $("preview-body");
+  if (!modal || !body || !item.output_file_id) return;
+
+  const controller = new AbortController();
+  state.previewAbortController = controller;
+
+  const outName = item.output_filename || item.source_filename || "output";
+  const ext = outName.includes(".") ? outName.split(".").pop().toLowerCase() : "";
+  const downloadUrl = `/api/jobs/${job.job_id}/download/${item.output_file_id}`;
+  const inlineUrl = `${downloadUrl}?inline=1`;
+
+  const badge = $("preview-type-badge");
+  badge.textContent = (ext || "OUT").toUpperCase().slice(0, 4);
+  badge.className = `type-badge${ext === "pdf" ? " kind-pdf" : (ext === "zip" || ext === "lfsenc" ? " kind-vault" : "")}`;
+
+  const fnameEl = $("preview-filename");
+  fnameEl.textContent = outName;
+  fnameEl.title = outName;
+
+  $("preview-size-metrics").textContent = `${formatBytes(item.original_bytes)} → ${formatBytes(item.output_bytes)}`;
+  const savedPill = $("preview-saved-pill");
+  if (item.saved_percent > 0) {
+    savedPill.textContent = `-${item.saved_percent}%`;
+    savedPill.classList.remove("hidden");
+  } else {
+    savedPill.classList.add("hidden");
+  }
+
+  const notePill = $("preview-status-note");
+  const statusNote = item.warnings && item.warnings.length ? item.warnings[0] : "";
+  if (statusNote) {
+    notePill.textContent = statusNote;
+    notePill.classList.remove("hidden");
+  } else {
+    notePill.classList.add("hidden");
+  }
+
+  const saveLink = $("preview-save-link");
+  saveLink.href = downloadUrl;
+  saveLink.download = outName;
+
+  body.innerHTML = "";
+  const loading = document.createElement("div");
+  loading.className = "preview-loading";
+  loading.textContent = "Loading offline preview…";
+  body.appendChild(loading);
+  modal.classList.remove("hidden");
+
+  try {
+    if (ext === "pdf") {
+      const res = await fetch(inlineUrl, { signal: controller.signal });
+      if (!res.ok) throw new Error("Could not load PDF preview");
+      const rawBlob = await res.blob();
+      const pdfBlob = rawBlob.type === "application/pdf" ? rawBlob : new Blob([rawBlob], { type: "application/pdf" });
+      if (controller.signal.aborted) return;
+      const blobUrl = createTrackedBlobUrl(pdfBlob);
+      body.innerHTML = "";
+      const frame = document.createElement("iframe");
+      frame.className = "preview-pdf-frame";
+      frame.title = `Preview: ${outName}`;
+      frame.src = blobUrl;
+      body.appendChild(frame);
+      return;
+    }
+
+    if (IMAGE_EXTS.has(ext)) {
+      const origExt = (item.source_filename || "").includes(".") ? item.source_filename.split(".").pop().toLowerCase() : "";
+      const batchId = job.batch_id || state.batchId;
+      const canCompareBefore = Boolean(batchId && item.source_file_id && IMAGE_EXTS.has(origExt));
+
+      const afterPromise = fetch(inlineUrl, { signal: controller.signal });
+      const beforePromise = canCompareBefore
+        ? fetch(`/api/stage/${batchId}/files/${item.source_file_id}?inline=1`, { signal: controller.signal }).catch(() => null)
+        : Promise.resolve(null);
+
+      const [afterRes, beforeRes] = await Promise.all([afterPromise, beforePromise]);
+      if (!afterRes.ok) throw new Error("Could not load image preview");
+      const afterBlob = await afterRes.blob();
+      let beforeUrl = null;
+      if (beforeRes && beforeRes.ok && (beforeRes.headers.get("content-type") || "").startsWith("image/")) {
+        const beforeBlob = await beforeRes.blob();
+        beforeUrl = createTrackedBlobUrl(beforeBlob);
+      }
+      if (controller.signal.aborted) return;
+      const afterUrl = createTrackedBlobUrl(afterBlob);
+      renderImageComparison(body, {
+        afterUrl,
+        beforeUrl,
+        originalBytes: item.original_bytes,
+        outputBytes: item.output_bytes,
+        savedPercent: item.saved_percent,
+      });
+      return;
+    }
+
+    if (ext === "zip") {
+      const res = await fetch(`/api/jobs/${job.job_id}/preview-info/${item.output_file_id}`, { signal: controller.signal });
+      if (!res.ok) throw new Error("Could not inspect ZIP archive");
+      const info = await res.json();
+      if (controller.signal.aborted) return;
+      renderZipPreview(body, info);
+      return;
+    }
+
+    if (["txt", "md", "csv", "html", "htm"].includes(ext)) {
+      const res = await fetch(inlineUrl, { signal: controller.signal });
+      if (!res.ok) throw new Error("Could not load document preview");
+      const text = await res.text();
+      if (controller.signal.aborted) return;
+      body.innerHTML = "";
+      const pre = document.createElement("pre");
+      pre.className = "preview-text-pre";
+      pre.textContent = text.length > 200000 ? `${text.slice(0, 200000)}\n\n… (truncated preview at 200,000 characters)` : text;
+      body.appendChild(pre);
+      return;
+    }
+
+    renderPreviewFallback(
+      body,
+      outName,
+      downloadUrl,
+      ext === "lfsenc"
+        ? "This file is encrypted in an AES-256-GCM Vault (.lfsenc). Unlock it in Lock / Unlock or save it locally."
+        : `Inline browser preview is not supported for .${(ext || "file").toUpperCase()} files. Save the file locally to inspect it.`,
+    );
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    renderPreviewFallback(body, outName, downloadUrl, err?.message || "Could not render inline preview.");
+  }
+}
+
 function switchMode(mode) {
   state.mode = mode;
   clearDragState();
@@ -1665,6 +2051,17 @@ function bindGlobalEvents() {
   $("privacy-modal-done").addEventListener("click", closeModal);
   $("privacy-modal").addEventListener("click", (e) => {
     if (e.target === $("privacy-modal")) closeModal();
+  });
+
+  $("preview-close-btn").addEventListener("click", closePreviewModal);
+  $("preview-modal").addEventListener("click", (e) => {
+    if (e.target === $("preview-modal")) closePreviewModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!$("preview-modal").classList.contains("hidden")) closePreviewModal();
+      else if (!$("privacy-modal").classList.contains("hidden")) closeModal();
+    }
   });
 
   $("cleanup-storage-btn").addEventListener("click", async () => {

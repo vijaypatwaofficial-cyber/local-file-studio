@@ -453,3 +453,90 @@ def test_api_compress_40kb_estimate_and_aggressive_rasterize_fallback(tmp_path):
         assert agg_job_20["items"][0]["output_bytes"] <= 20 * 1024
         assert agg_job_20["items"][0]["details"]["reached_target"] is True
 
+
+def test_api_inline_preview_staged_compare_zip_info_and_csp(tmp_path):
+    from fpdf import FPDF
+    from app.engines.fonts import configure_fpdf_fonts
+
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app) as client:
+        root_csp = client.get("/").headers.get("content-security-policy", "")
+        assert "frame-src 'self' blob:" in root_csp
+        assert "frame-ancestors 'self'" in root_csp
+
+        png_bytes = _make_png_bytes(320, 240)
+        pdf = FPDF()
+        fam = configure_fpdf_fonts(pdf, "Inline PDF Preview")
+        pdf.add_page()
+        pdf.set_font(fam, size=12)
+        pdf.cell(0, 10, "Inline PDF Preview Body")
+        pdf_p = tmp_path / "preview.pdf"
+        pdf.output(str(pdf_p))
+
+        st = client.post(
+            "/api/stage",
+            files=[
+                ("files", ("sample.png", png_bytes, "image/png")),
+                ("files", ("preview.pdf", pdf_p.read_bytes(), "application/pdf")),
+            ],
+        )
+        assert st.status_code == 200
+        staged = st.json()
+        bid = staged["batch_id"]
+        png_fid = staged["files"][0]["file_id"]
+        pdf_fid = staged["files"][1]["file_id"]
+
+        # Original staged image inline endpoint works and rejects invalid IDs
+        orig_inline = client.get(f"/api/stage/{bid}/files/{png_fid}?inline=1")
+        assert orig_inline.status_code == 200
+        assert orig_inline.headers.get("content-type", "").startswith("image/png")
+        assert orig_inline.headers.get("content-disposition", "").startswith("inline;")
+        assert orig_inline.content == png_bytes
+        assert client.get(f"/api/stage/{bid}/files/missing999").status_code == 404
+        assert client.get("/api/stage/bad!id/files/abc").status_code == 400
+
+        # PDF compress job exposes batch_id + supports attachment vs inline=1
+        pdf_job = _poll_job(
+            client,
+            client.post("/api/jobs", json={"batch_id": bid, "mode": "compress", "file_ids": [pdf_fid], "preset": "medium"}).json()["job_id"],
+        )
+        assert pdf_job["batch_id"] == bid
+        pdf_out_id = pdf_job["items"][0]["output_file_id"]
+
+        att = client.get(f"/api/jobs/{pdf_job['job_id']}/download/{pdf_out_id}")
+        assert att.status_code == 200
+        assert "attachment" in att.headers.get("content-disposition", "")
+
+        inl = client.get(f"/api/jobs/{pdf_job['job_id']}/download/{pdf_out_id}?inline=1")
+        assert inl.status_code == 200
+        assert inl.headers.get("content-disposition", "").startswith("inline;")
+        assert inl.headers.get("content-type", "").startswith("application/pdf")
+        assert inl.content == att.content
+
+        # JPG conversion inline preview serves image/jpeg
+        jpg_job = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": bid, "mode": "convert", "file_ids": [png_fid], "target_format": "jpg"},
+            ).json()["job_id"],
+        )
+        jpg_out_id = jpg_job["items"][0]["output_file_id"]
+        jpg_inl = client.get(f"/api/jobs/{jpg_job['job_id']}/download/{jpg_out_id}?inline=1")
+        assert jpg_inl.status_code == 200
+        assert jpg_inl.headers.get("content-type", "").startswith("image/jpeg")
+        assert jpg_inl.headers.get("content-disposition", "").startswith("inline;")
+
+        # ZIP archive preview-info returns structured file list
+        zip_job = _poll_job(
+            client,
+            client.post("/api/jobs", json={"batch_id": bid, "mode": "zip", "archive_name": "prev.zip"}).json()["job_id"],
+        )
+        zip_out_id = zip_job["items"][0]["output_file_id"]
+        zinfo = client.get(f"/api/jobs/{zip_job['job_id']}/preview-info/{zip_out_id}")
+        assert zinfo.status_code == 200
+        zdata = zinfo.json()
+        assert zdata["kind"] == "archive"
+        assert zdata["total_entries"] == 2
+        assert sorted(e["name"] for e in zdata["entries"]) == ["preview.pdf", "sample.png"]
+

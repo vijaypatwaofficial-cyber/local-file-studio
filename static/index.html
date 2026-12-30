@@ -197,6 +197,30 @@
     </div>
   </div>
 
+  <!-- 100% Offline Output Preview Modal -->
+  <div id="preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="preview-filename">
+    <div class="modal-card preview-modal-card">
+      <div class="preview-modal-head">
+        <div class="preview-head-meta">
+          <span id="preview-type-badge" class="type-badge">OUT</span>
+          <div class="preview-title-wrap">
+            <h3 id="preview-filename" class="preview-filename">Preview</h3>
+            <div class="preview-metrics-row">
+              <span id="preview-size-metrics" class="mono-num"></span>
+              <span id="preview-saved-pill" class="savings-pill hidden"></span>
+              <span id="preview-status-note" class="preview-note-pill hidden"></span>
+            </div>
+          </div>
+        </div>
+        <div class="preview-head-actions">
+          <a id="preview-save-link" class="primary-btn-sm" download>Save File</a>
+          <button type="button" id="preview-close-btn" class="ghost-btn" aria-label="Close preview">Close</button>
+        </div>
+      </div>
+      <div id="preview-body" class="preview-modal-body"></div>
+    </div>
+  </div>
+
   <!-- Unmounted Templates: Only active tab nodes enter live DOM -->
   <template id="tpl-drop-wheel">
     <div id="dropzone" class="dropzone dropzone-wheel" tabindex="0" role="button" aria-label="Drop files onto format wheel or tap to browse">

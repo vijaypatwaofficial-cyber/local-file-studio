@@ -5,15 +5,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+import mimetypes
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
 from app.config import Settings, get_settings
+from app.engines.archives import inspect_zip
 from app.engines.estimator import allocate_batch_budgets, estimate_file
 from app.engines.pdf_raster import detect_raster_backend
 from app.models import (
@@ -41,10 +43,43 @@ _CSP_POLICY = (
     "img-src 'self' data: blob:; "
     "font-src 'self'; "
     "connect-src 'self'; "
-    "object-src 'none'; "
+    "frame-src 'self' blob:; "
+    "object-src 'self' blob:; "
     "base-uri 'self'; "
-    "frame-ancestors 'none'"
+    "frame-ancestors 'self'"
 )
+
+_INLINE_MEDIA_TYPES: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".html": "text/plain; charset=utf-8",
+    ".htm": "text/plain; charset=utf-8",
+    ".zip": "application/zip",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+
+def _serve_local_file(path: Path, raw_name: str, storage: StorageManager, inline: bool = False) -> FileResponse:
+    safe_name = storage.sanitize_filename(raw_name.replace("/", "_"))
+    media_type = _INLINE_MEDIA_TYPES.get(path.suffix.lower()) or mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+    if inline:
+        return FileResponse(
+            path,
+            media_type=media_type,
+            headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
+        )
+    return FileResponse(path, filename=safe_name, media_type=media_type)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -285,11 +320,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @application.get("/api/jobs/{job_id}/download/{file_id}")
-    async def download_output(job_id: str, file_id: str) -> FileResponse:
+    async def download_output(job_id: str, file_id: str, inline: bool = Query(default=False)) -> FileResponse:
         try:
             path, filename = jobs.get_output_file(job_id, file_id)
-            safe_dl_name = storage.sanitize_filename(filename.replace("/", "_"))
-            return FileResponse(path, filename=safe_dl_name)
+            return _serve_local_file(path, filename, storage, inline=inline)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.get("/api/stage/{batch_id}/files/{file_id}")
+    async def read_staged_file(batch_id: str, file_id: str, inline: bool = Query(default=True)) -> FileResponse:
+        try:
+            storage.validate_id(file_id, "file_id")
+            records = storage.resolve_batch_files(batch_id, [file_id])
+            rec = records[0]
+            if not rec.path.exists():
+                raise FileNotFoundError(f"Staged file missing: {rec.info.filename}")
+            return _serve_local_file(rec.path, rec.info.filename, storage, inline=inline)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.get("/api/jobs/{job_id}/preview-info/{file_id}")
+    async def preview_output_info(job_id: str, file_id: str) -> dict[str, Any]:
+        try:
+            path, filename = jobs.get_output_file(job_id, file_id)
+            ext = path.suffix.lower().lstrip(".")
+            payload: dict[str, Any] = {
+                "filename": filename,
+                "extension": ext,
+                "size_bytes": path.stat().st_size,
+            }
+            if ext == "zip":
+                entries = inspect_zip(path)
+                payload["kind"] = "archive"
+                payload["total_entries"] = len(entries)
+                payload["truncated"] = len(entries) > 500
+                payload["entries"] = [
+                    {
+                        "name": e.name,
+                        "compressed_size": e.compressed_size,
+                        "uncompressed_size": e.uncompressed_size,
+                        "is_dir": e.is_dir,
+                    }
+                    for e in entries[:500]
+                ]
+            else:
+                payload["kind"] = ext
+            return payload
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (KeyError, FileNotFoundError) as exc:
