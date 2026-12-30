@@ -1,5 +1,5 @@
 const state = {
-  mode: "convert", // convert | compress | archive | pdf_tools
+  mode: "convert", // convert | compress | archive | pdf_tools | security
   batchId: null,
   files: [],
   estimates: new Map(),
@@ -21,6 +21,7 @@ const state = {
   archiveOp: "zip", // zip | unzip
   pdfOp: "merge_pdf", // merge_pdf | split_pdf
   splitMode: "burst", // burst | ranges
+  secOp: "lock", // lock | unlock
   estimateTimer: null,
   pollTimer: null,
 };
@@ -204,6 +205,11 @@ function autoSelectSmartDefaults() {
   if (state.targetUnit === "mb") {
     slider.max = String(Math.max(50, maxMb));
   }
+  if (state.files.some((f) => f.is_encrypted)) {
+    setSecurityOp("unlock");
+  } else {
+    setSecurityOp("lock");
+  }
 }
 
 function getCompatibleConvertFormats() {
@@ -304,6 +310,12 @@ function renderQueue() {
     sub.textContent = parts.join(" · ");
 
     meta.append(nameEl, sub);
+    if (f.is_encrypted) {
+      const lockBadge = document.createElement("span");
+      lockBadge.className = "lock-pill";
+      lockBadge.textContent = "Locked";
+      meta.appendChild(lockBadge);
+    }
     ident.append(badge, meta);
 
     const ctrls = document.createElement("div");
@@ -404,6 +416,9 @@ function getRunLabel() {
   }
   if (state.mode === "archive") {
     return state.archiveOp === "zip" ? "Create ZIP Archive" : "Extract ZIP Files";
+  }
+  if (state.mode === "security") {
+    return state.secOp === "lock" ? "Lock Files with AES-256" : "Unlock Protected Files";
   }
   return state.pdfOp === "merge_pdf" ? "Merge PDFs" : "Split PDF";
 }
@@ -516,6 +531,7 @@ function renderResults() {
         ["Compress", "compress"],
         ["Convert", "convert"],
         ["Zip", "archive"],
+        ["Lock", "security"],
       ].forEach(([text, destMode]) => {
         const cBtn = document.createElement("button");
         cBtn.type = "button";
@@ -560,6 +576,25 @@ async function startBatchJob() {
   let apiMode = state.mode;
   if (state.mode === "archive") apiMode = state.archiveOp;
   if (state.mode === "pdf_tools") apiMode = state.pdfOp;
+  if (state.mode === "security") apiMode = state.secOp;
+
+  let secPassword = null;
+  if (state.mode === "security") {
+    secPassword = $("sec-password").value;
+    if (!secPassword) {
+      toast("Enter a password first", true);
+      $("sec-password").focus();
+      return;
+    }
+    if (state.secOp === "lock") {
+      const confirmPwd = $("sec-password-confirm").value;
+      if (secPassword !== confirmPwd) {
+        toast("Passwords do not match", true);
+        $("sec-password-confirm").focus();
+        return;
+      }
+    }
+  }
 
   const useCompress =
     state.mode === "compress" ||
@@ -587,6 +622,11 @@ async function startBatchJob() {
     archive_name: $("archive-name-input").value || "bundle.zip",
     split_mode: state.splitMode,
     split_ranges: $("split-ranges-input").value || null,
+    password: secPassword,
+    lock_method: $("sec-lock-method").value,
+    pdf_allow_print: $("sec-allow-print").checked,
+    pdf_allow_copy: $("sec-allow-copy").checked,
+    pdf_allow_modify: $("sec-allow-modify").checked,
   };
 
   try {
@@ -644,12 +684,37 @@ function switchMode(mode) {
     t.classList.toggle("active", active);
     t.setAttribute("aria-selected", active ? "true" : "false");
   });
-  ["convert", "compress", "archive", "pdf_tools"].forEach((m) => {
+  ["convert", "compress", "archive", "pdf_tools", "security"].forEach((m) => {
     $(`panel-${m}`).classList.toggle("hidden", m !== mode);
   });
   moveCompressControlsHost();
   renderAll();
   scheduleEstimate();
+}
+
+function setSecurityOp(op) {
+  state.secOp = op;
+  document.querySelectorAll("[data-sec-op]").forEach((b) => b.classList.toggle("active", b.dataset.secOp === op));
+  $("sec-lock-only-opts").classList.toggle("hidden", op !== "lock");
+  updateRunButtons();
+}
+
+function evaluatePasswordStrength(pwd) {
+  if (!pwd) return { level: 0, label: "Enter password", hint: "Use 12+ chars with uppercase, numbers, and symbols." };
+  let score = 0;
+  if (pwd.length >= 8) score += 1;
+  if (pwd.length >= 12) score += 1;
+  if (/[A-Z]/.test(pwd) && /[a-z]/.test(pwd)) score += 1;
+  if (/\d/.test(pwd) && /[^A-Za-z0-9]/.test(pwd)) score += 1;
+  if (pwd.length < 6) score = 1;
+  const levels = [
+    { label: "Enter password", hint: "Use 12+ chars with uppercase, numbers, and symbols." },
+    { label: "Weak", hint: "Short or simple passwords can be guessed—add length and symbols." },
+    { label: "Fair", hint: "Decent start—reaching 12+ characters makes brute-forcing impractical." },
+    { label: "Strong", hint: "Great complexity for offline AES-256 protection." },
+    { label: "Top-Notch", hint: "Excellent! Resistant to offline cracking in any language." },
+  ];
+  return { level: score, ...levels[score] };
 }
 
 function renderAll() {
@@ -897,6 +962,30 @@ function bindEvents() {
       document.querySelectorAll("[data-split-mode]").forEach((b) => b.classList.toggle("active", b === btn));
       $("split-ranges-wrap").classList.toggle("hidden", state.splitMode !== "ranges");
     });
+  });
+
+  // Security Lock / Unlock panel
+  document.querySelectorAll("[data-sec-op]").forEach((btn) => {
+    btn.addEventListener("click", () => setSecurityOp(btn.dataset.secOp));
+  });
+
+  $("sec-toggle-eye").addEventListener("click", () => {
+    const pwdEl = $("sec-password");
+    const confEl = $("sec-password-confirm");
+    const nextType = pwdEl.type === "password" ? "text" : "password";
+    pwdEl.type = nextType;
+    confEl.type = nextType;
+  });
+
+  $("sec-password").addEventListener("input", (e) => {
+    const res = evaluatePasswordStrength(e.target.value);
+    $("sec-strength-label").textContent = res.label;
+    $("sec-strength-hint").textContent = res.hint;
+    $("sec-strength-bars").setAttribute("data-level", String(res.level));
+  });
+
+  $("sec-lock-method").addEventListener("change", (e) => {
+    $("sec-pdf-perms").classList.toggle("hidden", e.target.value !== "auto");
   });
 
   $("run-batch-btn").addEventListener("click", startBatchJob);

@@ -18,6 +18,15 @@ from app.engines.images import IMAGE_EXTENSIONS, compress_image, convert_image, 
 from app.engines.office_docs import compress_ooxml_media, convert_document
 from app.engines.pdf_engine import compress_pdf, inspect_pdf, merge_pdfs, pdf_to_docx, pdf_to_txt, split_pdf
 from app.engines.pdf_raster import pdf_to_images
+from app.engines.security import (
+    is_vault_file,
+    lock_office_file,
+    lock_pdf,
+    lock_vault_file,
+    unlock_office_file,
+    unlock_pdf,
+    unlock_vault_file,
+)
 from app.models import JobCreateRequest, JobItemResult, JobMode, JobStatusResponse, TargetScope
 from app.services.storage import StagedBatch, StagedFileRecord, StorageManager
 
@@ -278,6 +287,80 @@ class JobManager:
         )
         return dst, f"{stem}.zip", warns, {"reached_target": reached}
 
+    def _process_single_lock(
+        self,
+        rec: StagedFileRecord,
+        work_dir: Path,
+        req: JobCreateRequest,
+    ) -> tuple[Path, str, list[str], dict]:
+        if not req.password:
+            raise ValueError("Password is required to lock files.")
+        src = rec.path
+        orig_name = rec.info.filename
+        stem = Path(orig_name).stem
+        ext = rec.info.extension.lower()
+        method = (req.lock_method or "auto").strip().lower()
+
+        if method == "vault":
+            out_name = f"{orig_name}.lfsenc"
+            dst = lock_vault_file(src, work_dir / out_name, req.password, orig_filename=orig_name)
+            return dst, out_name, [], {"encryption": "AES-256-GCM + Scrypt"}
+
+        if method != "auto":
+            raise ValueError(f"Unsupported lock method: {req.lock_method}")
+
+        if ext == "pdf":
+            out_name = f"{stem}_locked.pdf"
+            dst = lock_pdf(
+                src,
+                work_dir / out_name,
+                user_password=req.password,
+                allow_print=req.pdf_allow_print,
+                allow_copy=req.pdf_allow_copy,
+                allow_modify=req.pdf_allow_modify,
+            )
+            return dst, out_name, [], {"encryption": "PDF AES-256"}
+
+        if ext in {"docx", "pptx", "xlsx"}:
+            out_name = f"{stem}_locked.{ext}"
+            dst = lock_office_file(src, work_dir / out_name, req.password)
+            return dst, out_name, [], {"encryption": "Office Agile AES"}
+
+        out_name = f"{orig_name}.lfsenc"
+        dst = lock_vault_file(src, work_dir / out_name, req.password, orig_filename=orig_name)
+        return dst, out_name, [], {"encryption": "AES-256-GCM + Scrypt"}
+
+    def _process_single_unlock(
+        self,
+        rec: StagedFileRecord,
+        work_dir: Path,
+        req: JobCreateRequest,
+    ) -> tuple[Path, str, list[str], dict]:
+        if not req.password:
+            raise ValueError("Password is required to unlock files.")
+        src = rec.path
+        orig_name = rec.info.filename
+        stem = Path(orig_name).stem
+        ext = rec.info.extension.lower()
+
+        if ext == "lfsenc" or is_vault_file(src):
+            out_path = unlock_vault_file(src, work_dir, req.password)
+            return out_path, out_path.name, [], {"decrypted_from": "lfsenc"}
+
+        if ext == "pdf":
+            base_stem = stem[:-7] if stem.endswith("_locked") and len(stem) > 7 else f"{stem}_unlocked"
+            out_name = f"{base_stem}.pdf"
+            out_path = unlock_pdf(src, work_dir / out_name, req.password)
+            return out_path, out_name, [], {"decrypted_from": "pdf"}
+
+        if ext in {"docx", "pptx", "xlsx"}:
+            base_stem = stem[:-7] if stem.endswith("_locked") and len(stem) > 7 else f"{stem}_unlocked"
+            out_name = f"{base_stem}.{ext}"
+            out_path = unlock_office_file(src, work_dir / out_name, req.password)
+            return out_path, out_name, [], {"decrypted_from": ext}
+
+        raise ValueError(f"'{orig_name}' is not a supported password-locked file (.pdf, .docx, .pptx, .xlsx, .lfsenc).")
+
     def _run_job(self, job_id: str, records: list[StagedFileRecord], req: JobCreateRequest) -> None:
         with self._lock:
             job = self._jobs[job_id]
@@ -479,6 +562,10 @@ class JobManager:
                 try:
                     if req.mode == JobMode.CONVERT:
                         out_path, out_name, warns, details = self._process_single_convert(rec, item_work_dir, req)
+                    elif req.mode == JobMode.LOCK:
+                        out_path, out_name, warns, details = self._process_single_lock(rec, item_work_dir, req)
+                    elif req.mode == JobMode.UNLOCK:
+                        out_path, out_name, warns, details = self._process_single_unlock(rec, item_work_dir, req)
                     else:
                         out_path, out_name, warns, details = self._process_single_compress(
                             rec, item_work_dir, req, target_b
@@ -565,6 +652,8 @@ class JobManager:
     def create_and_start_job(self, req: JobCreateRequest) -> JobStatusResponse:
         """Validate staged inputs and dispatch a background batch job."""
         clean_batch_id = self.storage.validate_id(req.batch_id, "batch_id")
+        if req.mode in {JobMode.LOCK, JobMode.UNLOCK} and not req.password:
+            raise ValueError("Password is required for lock and unlock operations.")
         records = self.storage.resolve_batch_files(clean_batch_id, req.file_ids)
         if not records:
             raise ValueError("No files selected for job")

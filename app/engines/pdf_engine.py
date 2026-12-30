@@ -34,18 +34,32 @@ class PdfCompressionResult:
     warning: str | None = None
 
 
-def _open_pdf_reader(pdf_path: Path) -> PdfReader:
+def _open_pdf_reader(pdf_path: Path, allow_encrypted: bool = False) -> PdfReader:
     try:
         reader = PdfReader(str(pdf_path))
+        if reader.is_encrypted:
+            if allow_encrypted:
+                return reader
+            raise ValueError(f"PDF '{pdf_path.name}' is password-protected; unlock it first.")
         _ = len(reader.pages)
         return reader
-    except (PdfReadError, OSError, ValueError, Exception) as exc:
+    except ValueError:
+        raise
+    except (PdfReadError, OSError, Exception) as exc:
         raise ValueError(f"Invalid or corrupted PDF: {pdf_path.name}") from exc
 
 
 def inspect_pdf(pdf_path: Path) -> dict[str, Any]:
     """Inspect PDF page count, embedded image payload, and extractable text size."""
-    reader = _open_pdf_reader(pdf_path)
+    reader = _open_pdf_reader(pdf_path, allow_encrypted=True)
+    if reader.is_encrypted:
+        return {
+            "page_count": None,
+            "embedded_image_count": 0,
+            "embedded_image_bytes": 0,
+            "text_chars": 0,
+            "is_encrypted": True,
+        }
     embedded_count = 0
     embedded_bytes = 0
     text_chars = 0
@@ -65,6 +79,7 @@ def inspect_pdf(pdf_path: Path) -> dict[str, Any]:
         "embedded_image_count": embedded_count,
         "embedded_image_bytes": embedded_bytes,
         "text_chars": text_chars,
+        "is_encrypted": False,
     }
 
 

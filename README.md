@@ -23,7 +23,11 @@
 3. **Hardened Zip / Unzip**
    - Create `.zip` archives (`Standard Deflate` or `Maximum LZMA`).
    - Inspect ZIP contents upfront and extract safely with **Zip-Slip traversal blocking** (`../`, `..\`, absolute paths, symlinks) and **zip-bomb limits**.
-4. **Top-Notch Mobile-First UI**
+4. **Offline Password Lock & Unlock (`AES-256`)**
+   - **PDF (`AES-256`):** Standard password encryption with configurable Print / Copy / Modify permissions.
+   - **Office (`.docx`, `.pptx`, `.xlsx`):** Native Office password encryption compatible with Word, PowerPoint, and Excel.
+   - **Universal Vault (`.lfsenc`):** Lock *any* file format using **Scrypt + chunked AES-256-GCM** authenticated encryption, with a live password strength meter.
+5. **Top-Notch Mobile-First UI**
    - Drag-and-drop batch queue on desktop + effortless multi-file picker on mobile.
    - **Light & Dark themes**, **Zero-Upload Local Privacy** status modal, and automatic 30-minute temp cleanup.
 

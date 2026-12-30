@@ -14,6 +14,7 @@ from app.config import Settings
 from app.engines.archives import inspect_zip
 from app.engines.images import IMAGE_EXTENSIONS, inspect_image
 from app.engines.pdf_engine import inspect_pdf
+from app.engines.security import inspect_vault_file, is_office_encrypted, is_vault_file
 from app.models import StageFileInfo, StageResponse, ZipEntrySummary
 
 SUPPORTED_TARGETS_BY_EXT: dict[str, list[str]] = {
@@ -69,6 +70,8 @@ def _classify_kind(ext: str) -> str:
         return "office"
     if low in {"txt", "md", "html", "htm", "csv"}:
         return "document"
+    if low == "lfsenc":
+        return "vault"
     return "other"
 
 
@@ -123,9 +126,19 @@ class StorageManager:
         width: int | None = None
         height: int | None = None
         zip_entries: list[ZipEntrySummary] = []
+        is_encrypted = False
         note: str | None = None
 
-        if kind == "image":
+        if kind == "vault" or is_vault_file(path):
+            kind = "vault"
+            is_encrypted = True
+            supported = []
+            try:
+                vmeta = inspect_vault_file(path)
+                note = f"AES-256-GCM locked file ({vmeta['orig_name']})"
+            except ValueError as exc:
+                note = str(exc)
+        elif kind == "image":
             try:
                 meta = inspect_image(path)
                 width, height = meta["width"], meta["height"]
@@ -135,8 +148,17 @@ class StorageManager:
             try:
                 meta = inspect_pdf(path)
                 page_count = meta["page_count"]
+                is_encrypted = bool(meta.get("is_encrypted", False))
+                if is_encrypted:
+                    supported = []
+                    note = "Password-protected PDF (unlock to view, convert, or compress)"
             except ValueError as exc:
                 note = str(exc)
+        elif kind == "office":
+            if is_office_encrypted(path):
+                is_encrypted = True
+                supported = []
+                note = "Password-protected Office document"
         elif kind == "archive":
             try:
                 raw_entries = inspect_zip(path)
@@ -163,6 +185,7 @@ class StorageManager:
             height=height,
             zip_entries=zip_entries,
             supported_targets=supported,
+            is_encrypted=is_encrypted,
             metadata_note=note,
         )
 

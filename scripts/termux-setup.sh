@@ -4,9 +4,9 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-echo "Installing Termux prebuilt packages (Python, Pillow, lxml, Poppler)..."
+echo "Installing Termux prebuilt packages (Python, Pillow, lxml, Poppler, Cryptography)..."
 pkg update -y
-pkg install -y python python-pillow python-lxml poppler termux-api
+pkg install -y python python-pillow python-lxml poppler python-cryptography termux-api
 pkg install -y python-pydantic || pkg install -y rust binutils || true
 
 echo "Creating Termux virtual environment (--system-site-packages)..."
@@ -25,7 +25,8 @@ echo "Installing Local File Studio Python dependencies..."
   "python-docx>=1.1.0" \
   "openpyxl>=3.1.5" \
   "markdown>=3.7" \
-  "beautifulsoup4>=4.12.3"
+  "beautifulsoup4>=4.12.3" \
+  "msoffcrypto-tool>=5.4.0"
 
 # Optional Termux:Widget home-screen shortcut
 if [ -d "$HOME/.shortcuts" ] || mkdir -p "$HOME/.shortcuts"; then

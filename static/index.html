@@ -85,6 +85,13 @@
         </svg>
         <span>Merge / Split PDF</span>
       </button>
+      <button type="button" class="mode-tab" data-mode="security" role="tab" aria-selected="false">
+        <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="11" width="18" height="11" rx="2"/>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+        </svg>
+        <span>Lock / Unlock</span>
+      </button>
     </nav>
 
     <div class="workspace-grid">
@@ -104,7 +111,7 @@
             <p>Runs completely offline on your machine. Nothing ever leaves this device.</p>
           </div>
           <div class="format-chips" aria-hidden="true">
-            <span>PPTX</span><span>DOCX</span><span>XLSX</span><span>PDF</span><span>JPG</span><span>PNG</span><span>WebP</span><span>MD</span><span>ZIP</span>
+            <span>PPTX</span><span>DOCX</span><span>XLSX</span><span>PDF</span><span>JPG</span><span>PNG</span><span>WebP</span><span>MD</span><span>ZIP</span><span>LFSENC</span>
           </div>
         </div>
 
@@ -335,6 +342,78 @@
                 <label class="field-label" for="split-ranges-input">Page ranges (e.g. 1-3, 5, 7-9)</label>
                 <input type="text" id="split-ranges-input" class="text-input" placeholder="1-3, 5, 7-9">
               </div>
+            </div>
+          </div>
+
+          <!-- Mode: Lock / Unlock (AES-256) -->
+          <div id="panel-security" class="mode-panel hidden">
+            <div class="panel-head">
+              <h3>Password Security</h3>
+              <span class="panel-note">Offline AES-256 encryption</span>
+            </div>
+
+            <div class="segmented" role="group" aria-label="Security operation">
+              <button type="button" class="seg-btn active" data-sec-op="lock">Lock Files</button>
+              <button type="button" class="seg-btn" data-sec-op="unlock">Unlock Files</button>
+            </div>
+
+            <div class="field-stack">
+              <label class="field-label" for="sec-password">Password</label>
+              <div class="password-input-wrap">
+                <input type="password" id="sec-password" class="text-input" placeholder="Enter strong password" autocomplete="new-password">
+                <button type="button" id="sec-toggle-eye" class="mini-btn" aria-label="Show or hide password" title="Show/hide password">
+                  <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                    <circle cx="12" cy="12" r="3"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="sec-lock-only-opts" class="stack-gap">
+              <div class="field-stack">
+                <label class="field-label" for="sec-password-confirm">Confirm password</label>
+                <input type="password" id="sec-password-confirm" class="text-input" placeholder="Re-enter password" autocomplete="new-password">
+              </div>
+
+              <div class="strength-box">
+                <div class="strength-head">
+                  <span>Password strength</span>
+                  <strong id="sec-strength-label">Enter password</strong>
+                </div>
+                <div class="strength-bars" id="sec-strength-bars" data-level="0">
+                  <span></span><span></span><span></span><span></span>
+                </div>
+                <small id="sec-strength-hint" class="panel-note">Use 12+ chars with uppercase, numbers, and symbols.</small>
+              </div>
+
+              <div class="field-stack">
+                <label class="field-label" for="sec-lock-method">Encryption mode</label>
+                <select id="sec-lock-method" class="select-input">
+                  <option value="auto">Smart Lock (Native PDF / Office, .lfsenc Vault for others)</option>
+                  <option value="vault">Maximum Vault (.lfsenc AES-256-GCM for all files)</option>
+                </select>
+              </div>
+
+              <div id="sec-pdf-perms" class="sub-box">
+                <div class="field-label">PDF viewer permissions</div>
+                <label class="switch-row">
+                  <span>Allow printing</span>
+                  <input type="checkbox" id="sec-allow-print" checked>
+                </label>
+                <label class="switch-row">
+                  <span>Allow copying text &amp; images</span>
+                  <input type="checkbox" id="sec-allow-copy" checked>
+                </label>
+                <label class="switch-row">
+                  <span>Allow editing / annotations</span>
+                  <input type="checkbox" id="sec-allow-modify">
+                </label>
+              </div>
+            </div>
+
+            <div class="sub-box">
+              <p class="panel-note">Passwords stay strictly in memory for this run and are never saved. If lost, AES-256 locked files cannot be recovered.</p>
             </div>
           </div>
 

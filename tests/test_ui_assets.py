@@ -25,3 +25,5 @@ def test_ui_assets_exist_and_contain_zero_external_urls():
     assert 'id="privacy-badge"' in html
     assert 'id="dropzone"' in html
     assert 'id="queue-list"' in html
+    assert 'id="panel-security"' in html
+    assert 'id="sec-password"' in html

@@ -213,3 +213,87 @@ def test_api_rejects_traversal_batch_id_supports_file_delete_and_combined_pdf_es
         )
         assert est.status_code == 200
         assert est.json()["overall_feasibility"] != "already_under_target"
+
+
+def test_api_lock_and_unlock_pdf_docx_and_vault_roundtrip(tmp_path):
+    from docx import Document
+    from fpdf import FPDF
+    from app.engines.fonts import configure_fpdf_fonts
+
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app) as client:
+        pdf = FPDF()
+        fam = configure_fpdf_fonts(pdf, "Lock API Test")
+        pdf.add_page()
+        pdf.set_font(fam, size=12)
+        pdf.cell(0, 10, "Lock API Test")
+        pdf_p = tmp_path / "doc.pdf"
+        pdf.output(str(pdf_p))
+
+        doc = Document()
+        doc.add_paragraph("Secret API Docx")
+        docx_p = tmp_path / "note.docx"
+        doc.save(str(docx_p))
+
+        png_bytes = _make_png_bytes(160, 120)
+
+        stage = client.post(
+            "/api/stage",
+            files=[
+                ("files", ("doc.pdf", pdf_p.read_bytes(), "application/pdf")),
+                ("files", ("note.docx", docx_p.read_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+                ("files", ("img.png", png_bytes, "image/png")),
+            ],
+        )
+        assert stage.status_code == 200
+        bid = stage.json()["batch_id"]
+        assert all(f["is_encrypted"] is False for f in stage.json()["files"])
+
+        # Missing password -> HTTP 400
+        no_pwd = client.post("/api/jobs", json={"batch_id": bid, "mode": "lock"})
+        assert no_pwd.status_code == 400
+
+        pwd = "My#Ultra$StrongPassword99"
+        lock_resp = client.post(
+            "/api/jobs",
+            json={"batch_id": bid, "mode": "lock", "password": pwd, "lock_method": "auto"},
+        )
+        assert lock_resp.status_code == 200
+        assert pwd not in lock_resp.text
+        lock_done = _poll_job(client, lock_resp.json()["job_id"])
+        assert lock_done["status"] == "completed"
+        assert pwd not in str(lock_done)
+
+        out_names = [it["output_filename"] for it in lock_done["items"]]
+        assert out_names == ["doc_locked.pdf", "note_locked.docx", "img.png.lfsenc"]
+
+        # Re-stage locked outputs via zero-upload chaining and check is_encrypted=True
+        chained_bid = None
+        for it in lock_done["items"]:
+            ch = client.post(
+                "/api/stage/from-output",
+                json={"job_id": lock_done["job_id"], "file_id": it["output_file_id"], "batch_id": chained_bid},
+            )
+            assert ch.status_code == 200
+            chained_bid = ch.json()["batch_id"]
+        assert all(f["is_encrypted"] is True for f in ch.json()["files"])
+
+        # Wrong password -> per-item failed
+        bad_unlock = client.post(
+            "/api/jobs",
+            json={"batch_id": chained_bid, "mode": "unlock", "password": "wrong"},
+        )
+        bad_done = _poll_job(client, bad_unlock.json()["job_id"])
+        assert bad_done["status"] == "failed"
+
+        # Correct password -> all 3 restored cleanly
+        good_unlock = client.post(
+            "/api/jobs",
+            json={"batch_id": chained_bid, "mode": "unlock", "password": pwd},
+        )
+        good_done = _poll_job(client, good_unlock.json()["job_id"])
+        assert good_done["status"] == "completed"
+        restored_names = [it["output_filename"] for it in good_done["items"]]
+        assert restored_names == ["doc.pdf", "note.docx", "img.png"]
+        dl_png = client.get(f"/api/jobs/{good_done['job_id']}/download/{good_done['items'][2]['output_file_id']}")
+        assert dl_png.content == png_bytes

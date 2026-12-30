@@ -41,6 +41,8 @@ class JobMode(str, Enum):
     UNZIP = "unzip"
     MERGE_PDF = "merge_pdf"
     SPLIT_PDF = "split_pdf"
+    LOCK = "lock"
+    UNLOCK = "unlock"
 
 
 class ZipEntrySummary(BaseModel):
@@ -65,6 +67,7 @@ class StageFileInfo(BaseModel):
     height: int | None = None
     zip_entries: list[ZipEntrySummary] = Field(default_factory=list)
     supported_targets: list[str] = Field(default_factory=list)
+    is_encrypted: bool = False
     metadata_note: str | None = None
 
 
@@ -142,6 +145,11 @@ class JobCreateRequest(BaseModel):
     archive_name: str = "bundle.zip"
     split_mode: str = "burst"
     split_ranges: str | None = None
+    password: str | None = None
+    lock_method: str = "auto"
+    pdf_allow_print: bool = True
+    pdf_allow_copy: bool = True
+    pdf_allow_modify: bool = False
 
 
 class JobItemResult(BaseModel):

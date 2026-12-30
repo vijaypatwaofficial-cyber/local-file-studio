@@ -146,7 +146,7 @@ def _estimate_pdf(
             allocated_target_bytes=target_bytes,
         )
 
-    pages = max(1, info["page_count"])
+    pages = max(1, info.get("page_count") or 1)
     img_bytes = info["embedded_image_bytes"]
     non_img_bytes = max(4096, original_bytes - img_bytes)
 

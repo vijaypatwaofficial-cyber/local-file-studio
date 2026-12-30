@@ -1014,3 +1014,59 @@ body {
   .privacy-pill span#privacy-badge-text { max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .target-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
+
+/* Password security controls */
+.type-badge.kind-vault { background: var(--amber-soft); color: var(--amber); }
+
+.lock-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.password-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.password-input-wrap .text-input {
+  flex: 1;
+}
+
+.strength-box {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.strength-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.78rem;
+}
+
+.strength-bars {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.strength-bars span {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background var(--transition);
+}
+
+.strength-bars[data-level="1"] span:nth-child(1) { background: var(--danger); }
+.strength-bars[data-level="2"] span:nth-child(-n+2) { background: var(--amber); }
+.strength-bars[data-level="3"] span:nth-child(-n+3) { background: #3b82f6; }
+.strength-bars[data-level="4"] span { background: var(--emerald); }
