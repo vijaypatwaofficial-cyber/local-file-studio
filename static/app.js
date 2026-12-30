@@ -22,8 +22,24 @@ const state = {
   pdfOp: "merge_pdf", // merge_pdf | split_pdf
   splitMode: "burst", // burst | ranges
   secOp: "lock", // lock | unlock
+  isDraggingOverWheel: false,
+  dragTargetHints: null,
   estimateTimer: null,
   pollTimer: null,
+};
+
+const MIME_TO_TARGETS = {
+  "image/": ["pdf", "jpg", "png", "webp"],
+  "application/pdf": ["png", "jpg", "webp"],
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": ["pdf"],
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ["pdf", "md"],
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ["pdf"],
+  "text/markdown": ["pdf"],
+  "text/html": ["pdf", "md", "docx"],
+  "text/plain": ["pdf", "md", "docx"],
+  "text/csv": ["pdf", "xlsx"],
+  "application/zip": ["zip"],
+  "application/x-zip-compressed": ["zip"],
 };
 
 const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "tiff", "tif"]);
@@ -719,8 +735,130 @@ function evaluatePasswordStrength(pwd) {
 
 function renderAll() {
   updateConvertTargetChips();
+  updateFormatWheel();
   renderQueue();
   updateRunButtons();
+}
+
+function buildWheelDecorations() {
+  const ticksGroup = $("wheel-ticks");
+  const dotsGroup = $("wheel-dots");
+  if (!ticksGroup || !dotsGroup || ticksGroup.childElementCount > 0) return;
+
+  const ns = ticksGroup.namespaceURI;
+  const cx = 210;
+  const cy = 210;
+
+  for (let i = 0; i < 72; i += 1) {
+    const angle = (i * 5 * Math.PI) / 180;
+    const isMajor = i % 6 === 0;
+    const r1 = isMajor ? 120 : 124;
+    const r2 = 132;
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", (cx + r1 * Math.cos(angle)).toFixed(1));
+    line.setAttribute("y1", (cy + r1 * Math.sin(angle)).toFixed(1));
+    line.setAttribute("x2", (cx + r2 * Math.cos(angle)).toFixed(1));
+    line.setAttribute("y2", (cy + r2 * Math.sin(angle)).toFixed(1));
+    line.setAttribute("class", isMajor ? "wheel-tick major" : "wheel-tick");
+    ticksGroup.appendChild(line);
+  }
+
+  for (let i = 0; i < 10; i += 1) {
+    const angle = ((i * 36 + 18 - 90) * Math.PI) / 180;
+    const r = 170;
+    const dot = document.createElementNS(ns, "circle");
+    dot.setAttribute("cx", (cx + r * Math.cos(angle)).toFixed(1));
+    dot.setAttribute("cy", (cy + r * Math.sin(angle)).toFixed(1));
+    dot.setAttribute("r", "3.2");
+    dot.setAttribute("class", "wheel-dot");
+    dotsGroup.appendChild(dot);
+  }
+}
+
+function inferTargetsFromDragEvent(e) {
+  const items = e.dataTransfer?.items;
+  if (!items || !items.length) return null;
+  const inferred = new Set();
+  for (const item of items) {
+    if (item.kind !== "file" || !item.type) continue;
+    for (const [prefix, targets] of Object.entries(MIME_TO_TARGETS)) {
+      if (item.type.startsWith(prefix)) {
+        targets.forEach((t) => inferred.add(t));
+      }
+    }
+  }
+  return inferred.size > 0 ? inferred : null;
+}
+
+function updateFormatWheel() {
+  const nodes = document.querySelectorAll(".wheel-node");
+  if (!nodes.length) return;
+
+  const sourceExts = new Set(state.files.map((f) => (f.extension === "jpeg" ? "jpg" : f.extension)));
+  const hasFiles = state.files.length > 0;
+  const dragging = state.isDraggingOverWheel;
+
+  const activeTargets = new Set();
+  const compatibleTargets = new Set();
+
+  if (state.mode === "convert") {
+    const valid = dragging && state.dragTargetHints
+      ? state.dragTargetHints
+      : new Set(getCompatibleConvertFormats());
+    valid.forEach((t) => compatibleTargets.add(t));
+
+    if (valid.has(state.convertFormat)) {
+      activeTargets.add(state.convertFormat);
+    } else if (valid.size > 0) {
+      const firstWheel = Array.from(nodes).map((n) => n.dataset.wheelFmt).find((f) => valid.has(f));
+      if (firstWheel) activeTargets.add(firstWheel);
+    }
+  } else if (state.mode === "compress") {
+    if (hasFiles) {
+      sourceExts.forEach((e) => activeTargets.add(e));
+    } else {
+      ["pdf", "jpg", "png", "webp", "pptx", "docx"].forEach((f) => compatibleTargets.add(f));
+    }
+  } else if (state.mode === "archive") {
+    activeTargets.add("zip");
+  } else if (state.mode === "pdf_tools") {
+    activeTargets.add("pdf");
+  } else if (state.mode === "security") {
+    activeTargets.add("lfsenc");
+    if ($("sec-lock-method")?.value === "auto") {
+      ["pdf", "docx", "pptx", "xlsx"].forEach((f) => compatibleTargets.add(f));
+    }
+  }
+
+  const shouldRecedeOthers = dragging || hasFiles;
+
+  nodes.forEach((node) => {
+    const fmt = node.dataset.wheelFmt;
+    const isTarget = activeTargets.has(fmt);
+    const isCompat = !isTarget && compatibleTargets.has(fmt);
+    const isSource = sourceExts.has(fmt);
+
+    node.classList.toggle("is-target", isTarget);
+    node.classList.toggle("is-source", isSource && !isTarget);
+    node.classList.toggle("is-compatible", isCompat && (hasFiles || dragging));
+    node.classList.toggle("is-receded", shouldRecedeOthers && !isTarget && !isCompat);
+  });
+
+  const hintEl = $("wheel-target-hint");
+  if (hintEl) {
+    const main = Array.from(activeTargets)[0]?.toUpperCase();
+    if (dragging) {
+      hintEl.textContent = main
+        ? `Release to stage · Target highlighted: ${main}`
+        : "Release files onto the wheel to stage locally";
+    } else if (hasFiles && state.mode === "convert" && main) {
+      hintEl.textContent = `Target format highlighted: ${main} · Tap another glowing node to switch`;
+    } else if (main) {
+      hintEl.textContent = `Selected target: ${main} · Drop files or click any wheel format`;
+    } else {
+      hintEl.textContent = "Click a format on the wheel or drop files to highlight your target format";
+    }
+  }
 }
 
 function syncTargetInputsFromBytes(bytes) {
@@ -803,16 +941,52 @@ function bindEvents() {
     dz.addEventListener(ev, (e) => {
       e.preventDefault();
       dz.classList.add("drag-over");
+      state.isDraggingOverWheel = true;
+      state.dragTargetHints = inferTargetsFromDragEvent(e);
+      updateFormatWheel();
     });
   });
   ["dragleave", "drop"].forEach((ev) => {
     dz.addEventListener(ev, (e) => {
       e.preventDefault();
+      if (ev === "dragleave" && dz.contains(e.relatedTarget)) return;
       dz.classList.remove("drag-over");
+      state.isDraggingOverWheel = false;
+      state.dragTargetHints = null;
+      updateFormatWheel();
     });
   });
   dz.addEventListener("drop", (e) => {
     if (e.dataTransfer?.files?.length) stageFiles(e.dataTransfer.files);
+  });
+
+  document.querySelectorAll(".wheel-node").forEach((node) => {
+    node.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const fmt = node.dataset.wheelFmt;
+      if (fmt === "zip") {
+        switchMode("archive");
+        return;
+      }
+      if (fmt === "lfsenc") {
+        switchMode("security");
+        return;
+      }
+      if (state.files.length > 0) {
+        const compat = new Set(getCompatibleConvertFormats());
+        if (!compat.has(fmt)) {
+          toast(`Staged file(s) cannot convert directly to ${fmt.toUpperCase()}`, true);
+          return;
+        }
+      }
+      state.convertFormat = fmt;
+      if (state.mode !== "convert") {
+        switchMode("convert");
+      } else {
+        renderAll();
+        scheduleEstimate();
+      }
+    });
   });
 
   $("clear-queue-btn").addEventListener("click", async () => {
@@ -986,6 +1160,7 @@ function bindEvents() {
 
   $("sec-lock-method").addEventListener("change", (e) => {
     $("sec-pdf-perms").classList.toggle("hidden", e.target.value !== "auto");
+    updateFormatWheel();
   });
 
   $("run-batch-btn").addEventListener("click", startBatchJob);
@@ -993,6 +1168,7 @@ function bindEvents() {
 }
 
 initTheme();
+buildWheelDecorations();
 bindEvents();
 syncTargetInputsFromBytes(state.targetBytes);
 refreshHealth();

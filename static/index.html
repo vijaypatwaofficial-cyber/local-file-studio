@@ -99,20 +99,49 @@
       <section class="stage-column">
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop files here or tap to browse">
           <input id="file-input" type="file" multiple class="sr-only">
-          <div class="dropzone-art" aria-hidden="true">
-            <svg viewBox="0 0 64 64" fill="none">
-              <rect x="10" y="14" width="32" height="40" rx="6" class="art-back"/>
-              <rect x="22" y="10" width="32" height="40" rx="6" class="art-front"/>
-              <path d="M38 35V22m0 0l-5 5m5-5l5 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <div id="format-wheel" class="format-wheel">
+            <svg class="wheel-svg" viewBox="0 0 420 420" aria-hidden="true">
+              <defs>
+                <radialGradient id="wheelAura" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#6366f1" stop-opacity="0.20"/>
+                  <stop offset="65%" stop-color="#6366f1" stop-opacity="0.06"/>
+                  <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+                </radialGradient>
+              </defs>
+              <circle cx="210" cy="210" r="204" fill="url(#wheelAura)"/>
+              <circle cx="210" cy="210" r="198" class="wheel-halo-ring"/>
+              <circle cx="210" cy="210" r="170" class="wheel-orbit-ring"/>
+              <circle cx="210" cy="210" r="126" class="wheel-inner-ring"/>
+              <g id="wheel-ticks" class="wheel-ticks"></g>
+              <g id="wheel-dots" class="wheel-dots"></g>
             </svg>
+
+            <div class="wheel-hub">
+              <div class="dropzone-art" aria-hidden="true">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <rect x="10" y="14" width="32" height="40" rx="6" class="art-back"/>
+                  <rect x="22" y="10" width="32" height="40" rx="6" class="art-front"/>
+                  <path d="M38 35V22m0 0l-5 5m5-5l5 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </div>
+              <div class="dropzone-text">
+                <h2>Drop files here or <span class="accent-link">browse device</span></h2>
+                <p>Runs completely offline on your machine.</p>
+              </div>
+            </div>
+
+            <button type="button" class="wheel-node" data-wheel-fmt="pptx" style="left:50%;top:9.5%">PPTX</button>
+            <button type="button" class="wheel-node" data-wheel-fmt="docx" style="left:73.8%;top:17.2%">DOCX</button>
+            <button type="button" class="wheel-node" data-wheel-fmt="xlsx" style="left:88.5%;top:37.5%">XLSX</button>
+            <button type="button" class="wheel-node" data-wheel-fmt="pdf" style="left:88.5%;top:62.5%">PDF</button>
+            <button type="button" class="wheel-node" data-wheel-fmt="jpg" style="left:73.8%;top:82.8%">JPG</button>
+            <button type="button" class="wheel-node" data-wheel-fmt="png" style="left:50%;top:90.5%">PNG</button>
+            <button type="button" class="wheel-node" data-wheel-fmt="webp" style="left:26.2%;top:82.8%">WebP</button>
+            <button type="button" class="wheel-node" data-wheel-fmt="md" style="left:11.5%;top:62.5%">MD</button>
+            <button type="button" class="wheel-node" data-wheel-fmt="zip" style="left:11.5%;top:37.5%">ZIP</button>
+            <button type="button" class="wheel-node" data-wheel-fmt="lfsenc" style="left:26.2%;top:17.2%">LFSENC</button>
           </div>
-          <div class="dropzone-text">
-            <h2>Drop files here or <span class="accent-link">browse device</span></h2>
-            <p>Runs completely offline on your machine. Nothing ever leaves this device.</p>
-          </div>
-          <div class="format-chips" aria-hidden="true">
-            <span>PPTX</span><span>DOCX</span><span>XLSX</span><span>PDF</span><span>JPG</span><span>PNG</span><span>WebP</span><span>MD</span><span>ZIP</span><span>LFSENC</span>
-          </div>
+          <div id="wheel-target-hint" class="wheel-status-hint">Click a format on the wheel or drop files to highlight your target format</div>
         </div>
 
         <div class="queue-header">

@@ -27,3 +27,5 @@ def test_ui_assets_exist_and_contain_zero_external_urls():
     assert 'id="queue-list"' in html
     assert 'id="panel-security"' in html
     assert 'id="sec-password"' in html
+    assert 'id="format-wheel"' in html
+    assert "wheel-node" in html
