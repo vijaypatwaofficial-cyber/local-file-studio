@@ -297,3 +297,159 @@ def test_api_lock_and_unlock_pdf_docx_and_vault_roundtrip(tmp_path):
         assert restored_names == ["doc.pdf", "note.docx", "img.png"]
         dl_png = client.get(f"/api/jobs/{good_done['job_id']}/download/{good_done['items'][2]['output_file_id']}")
         assert dl_png.content == png_bytes
+
+
+def test_api_convert_quality_pdf_dpi_and_partial_download(tmp_path):
+    from fpdf import FPDF
+    from app.engines.fonts import configure_fpdf_fonts
+
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app) as client:
+        png_bytes = _make_png_bytes(420, 300)
+        pdf = FPDF()
+        fam = configure_fpdf_fonts(pdf, "DPI check")
+        pdf.add_page()
+        pdf.set_font(fam, size=14)
+        pdf.cell(0, 10, "DPI export verification")
+        pdf_p = tmp_path / "dpi.pdf"
+        pdf.output(str(pdf_p))
+
+        st_img = client.post("/api/stage", files=[("files", ("src.png", png_bytes, "image/png"))])
+        assert st_img.status_code == 200
+        img_bid = st_img.json()["batch_id"]
+
+        hi_q = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": img_bid, "mode": "convert", "target_format": "jpg", "convert_quality": 95},
+            ).json()["job_id"],
+        )
+        lo_q = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": img_bid, "mode": "convert", "target_format": "jpg", "convert_quality": 35},
+            ).json()["job_id"],
+        )
+        assert hi_q["status"] == "completed" and lo_q["status"] == "completed"
+        assert lo_q["items"][0]["output_bytes"] < hi_q["items"][0]["output_bytes"]
+
+        st_pdf = client.post("/api/stage", files=[("files", ("dpi.pdf", pdf_p.read_bytes(), "application/pdf"))])
+        assert st_pdf.status_code == 200
+        pdf_bid = st_pdf.json()["batch_id"]
+
+        lo_dpi = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": pdf_bid, "mode": "convert", "target_format": "png", "pdf_dpi": 72},
+            ).json()["job_id"],
+        )
+        hi_dpi = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": pdf_bid, "mode": "convert", "target_format": "png", "pdf_dpi": 200},
+            ).json()["job_id"],
+        )
+        assert lo_dpi["status"] == "completed" and hi_dpi["status"] == "completed"
+        img_lo = Image.open(io.BytesIO(client.get(f"/api/jobs/{lo_dpi['job_id']}/download/{lo_dpi['items'][0]['output_file_id']}").content))
+        img_hi = Image.open(io.BytesIO(client.get(f"/api/jobs/{hi_dpi['job_id']}/download/{hi_dpi['items'][0]['output_file_id']}").content))
+        assert img_hi.width > img_lo.width and img_hi.height > img_lo.height
+
+        # Partial batch (1 good PNG + 1 corrupt PDF) produces status='partial' and downloadable ready-items zip
+        st_mix = client.post(
+            "/api/stage",
+            files=[
+                ("files", ("ok.png", png_bytes, "image/png")),
+                ("files", ("bad.pdf", b"not-a-pdf", "application/pdf")),
+            ],
+        )
+        assert st_mix.status_code == 200
+        mix_job = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": st_mix.json()["batch_id"], "mode": "compress", "preset": "medium"},
+            ).json()["job_id"],
+        )
+        assert mix_job["status"] == "partial"
+        assert mix_job["download_all_ready"] is True
+        dl_zip = client.get(f"/api/jobs/{mix_job['job_id']}/download-all")
+        assert dl_zip.status_code == 200
+        assert dl_zip.content.startswith(b"PK")
+
+
+def test_api_compress_40kb_estimate_and_aggressive_rasterize_fallback(tmp_path):
+    import random
+    from fpdf import FPDF
+    from app.engines.fonts import configure_fpdf_fonts
+
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app) as client:
+        # Build a ~62.5 KB 1-page PDF with heavy vector strokes so crisp text hits floor above 40 KB
+        rng = random.Random(7)
+        pdf = FPDF()
+        fam = configure_fpdf_fonts(pdf, "Vector floor API test")
+        pdf.add_page()
+        pdf.set_font(fam, size=11)
+        pdf.cell(0, 8, "Vector floor API test")
+        for _ in range(3150):
+            x1 = round(rng.uniform(10, 195), 2)
+            y1 = round(rng.uniform(20, 280), 2)
+            pdf.line(x1, y1, round(x1 + rng.uniform(-6, 6), 2), round(y1 + rng.uniform(-6, 6), 2))
+        pdf_p = tmp_path / "vec_62kb.pdf"
+        pdf.output(str(pdf_p))
+        orig_sz = pdf_p.stat().st_size
+        assert orig_sz > 55_000
+
+        st = client.post("/api/stage", files=[("files", ("vec_62kb.pdf", pdf_p.read_bytes(), "application/pdf"))])
+        assert st.status_code == 200
+        bid = st.json()["batch_id"]
+
+        est = client.post(
+            "/api/estimate",
+            json={"batch_id": bid, "target_bytes": 40 * 1024, "scope": "each_file", "preserve_crisp_text": True},
+        )
+        assert est.status_code == 200
+        est_body = est.json()
+        assert est_body["overall_feasibility"] != "already_under_target"
+
+        crisp_job = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": bid, "mode": "compress", "target_bytes": 40 * 1024, "preserve_crisp_text": True},
+            ).json()["job_id"],
+        )
+        assert crisp_job["status"] == "completed"
+        crisp_item = crisp_job["items"][0]
+        assert crisp_item["details"]["best_achievable_bytes"] == crisp_item["output_bytes"]
+        if not crisp_item["details"]["reached_target"]:
+            assert crisp_item["details"]["can_rasterize_aggressively"] is True
+
+        # Trigger aggressive rasterization -> <= 40 KB
+        agg_job_40 = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": bid, "mode": "compress", "target_bytes": 40 * 1024, "preserve_crisp_text": False},
+            ).json()["job_id"],
+        )
+        assert agg_job_40["status"] == "completed"
+        assert agg_job_40["items"][0]["output_bytes"] <= 40 * 1024
+        assert agg_job_40["items"][0]["details"]["reached_target"] is True
+
+        # Also test 20 KB target
+        agg_job_20 = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": bid, "mode": "compress", "target_bytes": 20 * 1024, "preserve_crisp_text": False},
+            ).json()["job_id"],
+        )
+        assert agg_job_20["status"] == "completed"
+        assert agg_job_20["items"][0]["output_bytes"] <= 20 * 1024
+        assert agg_job_20["items"][0]["details"]["reached_target"] is True
+

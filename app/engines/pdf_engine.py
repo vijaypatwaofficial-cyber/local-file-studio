@@ -210,24 +210,75 @@ def _normalize_embedded_pil(img: Image.Image) -> Image.Image:
     return img.convert("RGB")
 
 
-def _tier1_lossless_bytes(src_bytes: bytes) -> bytes:
-    reader = PdfReader(io.BytesIO(src_bytes))
-    writer = PdfWriter()
-    for page in reader.pages:
-        writer.add_page(page)
+def _strip_pdf_overhead(writer: PdfWriter) -> None:
+    """Strip annotations, thumbnails, metadata, and apply max stream/object deflate."""
     for page in writer.pages:
+        for key in ("/Annots", "/Thumb", "/Metadata", "/PieceInfo"):
+            page.pop(key, None)
         try:
-            page.compress_content_streams()
+            page.compress_content_streams(level=9)
         except Exception:
             pass
+    root_obj = getattr(writer, "_root_object", None)
+    if root_obj is not None:
+        for key in ("/Metadata", "/PieceInfo", "/StructTreeRoot", "/SpiderInfo"):
+            try:
+                root_obj.pop(key, None)
+            except Exception:
+                pass
     writer.add_metadata({})
     try:
         writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=True)
     except Exception:
         pass
+
+
+def _writer_to_bytes(writer: PdfWriter) -> bytes:
+    _strip_pdf_overhead(writer)
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
+
+
+def _tier1_lossless_bytes(src_bytes: bytes) -> bytes:
+    reader = PdfReader(io.BytesIO(src_bytes))
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    return _writer_to_bytes(writer)
+
+
+def _compute_target_dimensions(
+    pil_w: int,
+    pil_h: int,
+    page_w_pts: float,
+    page_h_pts: float,
+    target_dpi: int | None,
+    scale: float,
+    max_edge: int | None,
+) -> tuple[int, int] | None:
+    new_w, new_h = pil_w, pil_h
+    changed = False
+    if max_edge is not None and max(new_w, new_h) > max_edge:
+        edge_scale = max_edge / float(max(new_w, new_h))
+        new_w = max(16, int(round(new_w * edge_scale)))
+        new_h = max(16, int(round(new_h * edge_scale)))
+        changed = True
+    elif target_dpi is not None:
+        w_in = max(1.0, page_w_pts / 72.0)
+        h_in = max(1.0, page_h_pts / 72.0)
+        cap_w = max(24, int(round(w_in * target_dpi * scale)))
+        cap_h = max(24, int(round(h_in * target_dpi * scale)))
+        ratio = min(cap_w / float(max(1, new_w)), cap_h / float(max(1, new_h)), scale)
+        if ratio < 0.999:
+            new_w = max(16, int(round(new_w * ratio)))
+            new_h = max(16, int(round(new_h * ratio)))
+            changed = True
+    elif scale < 0.999:
+        new_w = max(16, int(round(new_w * scale)))
+        new_h = max(16, int(round(new_h * scale)))
+        changed = True
+    return (new_w, new_h) if changed else None
 
 
 def _tier2_recompress_bytes(
@@ -235,6 +286,8 @@ def _tier2_recompress_bytes(
     quality: int,
     scale: float = 1.0,
     max_edge: int | None = None,
+    target_dpi: int | None = None,
+    grayscale: bool = False,
 ) -> bytes:
     reader = PdfReader(io.BytesIO(src_bytes))
     writer = PdfWriter()
@@ -244,13 +297,11 @@ def _tier2_recompress_bytes(
     seen_refs: set[tuple[int, int]] = set()
     for page in writer.pages:
         try:
-            page.compress_content_streams()
-        except Exception:
-            pass
-        try:
             images = list(page.images)
         except Exception:
             continue
+        page_w_pts = float(page.mediabox.width)
+        page_h_pts = float(page.mediabox.height)
         for img_file in images:
             ref = getattr(img_file, "indirect_reference", None)
             if ref is not None:
@@ -259,23 +310,18 @@ def _tier2_recompress_bytes(
                     continue
                 seen_refs.add(ref_key)
             raw_data = getattr(img_file, "data", None)
-            if not raw_data or len(raw_data) < 512:
+            if not raw_data or len(raw_data) < 256:
                 continue
             try:
                 with Image.open(io.BytesIO(raw_data)) as pil_im:
                     norm = _normalize_embedded_pil(pil_im)
-                    if max_edge is not None and max(norm.width, norm.height) > max_edge:
-                        edge_scale = max_edge / float(max(norm.width, norm.height))
-                        norm = norm.resize(
-                            (max(16, int(round(norm.width * edge_scale))), max(16, int(round(norm.height * edge_scale)))),
-                            _RESAMPLE,
-                        )
-                    elif scale < 0.999:
-                        norm = norm.resize(
-                            (max(16, int(round(norm.width * scale))), max(16, int(round(norm.height * scale)))),
-                            _RESAMPLE,
-                        )
-                    # Verify replacing actually reduces embedded stream footprint
+                    if grayscale and norm.mode != "L":
+                        norm = norm.convert("L")
+                    dims = _compute_target_dimensions(
+                        norm.width, norm.height, page_w_pts, page_h_pts, target_dpi, scale, max_edge
+                    )
+                    if dims is not None:
+                        norm = norm.resize(dims, _RESAMPLE)
                     probe = io.BytesIO()
                     norm.save(probe, format="JPEG", quality=quality, optimize=True)
                     if len(probe.getvalue()) < len(raw_data):
@@ -283,27 +329,62 @@ def _tier2_recompress_bytes(
             except Exception:
                 continue
 
-    writer.add_metadata({})
-    try:
-        writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=True)
-    except Exception:
-        pass
-    out = io.BytesIO()
-    writer.write(out)
-    return out.getvalue()
+    return _writer_to_bytes(writer)
 
 
-def _assemble_raster_pdf_bytes(pages: list[Image.Image], page_sizes_mm: list[tuple[float, float]], quality: int) -> bytes:
+def _assemble_raster_pdf_bytes(
+    pages: list[Image.Image],
+    page_sizes_mm: list[tuple[float, float]],
+    quality: int,
+    grayscale: bool = False,
+    pixel_scale: float = 1.0,
+) -> bytes:
     pdf = FPDF(unit="mm")
     pdf.set_auto_page_break(False)
     pdf.set_margin(0)
     for img, (w_mm, h_mm) in zip(pages, page_sizes_mm):
+        working = img.convert("L") if grayscale else img
+        if pixel_scale < 0.999:
+            working = working.resize(
+                (max(24, int(round(working.width * pixel_scale))), max(24, int(round(working.height * pixel_scale)))),
+                _RESAMPLE,
+            )
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        working.save(buf, format="JPEG", quality=quality, optimize=True)
         buf.seek(0)
         pdf.add_page(format=(max(10.0, w_mm), max(10.0, h_mm)))
         pdf.image(buf, x=0, y=0, w=max(10.0, w_mm), h=max(10.0, h_mm))
-    return bytes(pdf.output())
+    raw_fpdf = bytes(pdf.output())
+    return _tier1_lossless_bytes(raw_fpdf)
+
+
+def _binary_search_raster_quality(
+    rendered: list[Image.Image],
+    page_sizes_mm: list[tuple[float, float]],
+    target_bytes: int,
+    q_low: int,
+    q_high: int,
+    grayscale: bool,
+    pixel_scale: float = 1.0,
+) -> tuple[bytes, bool, int]:
+    low_bytes = _assemble_raster_pdf_bytes(rendered, page_sizes_mm, quality=q_low, grayscale=grayscale, pixel_scale=pixel_scale)
+    if len(low_bytes) > target_bytes:
+        return low_bytes, False, q_low
+    lo, hi = q_low, q_high
+    cand_best = low_bytes
+    cand_q = q_low
+    for _ in range(6):
+        if lo > hi:
+            break
+        mid = (lo + hi) // 2
+        probe = _assemble_raster_pdf_bytes(rendered, page_sizes_mm, quality=mid, grayscale=grayscale, pixel_scale=pixel_scale)
+        if len(probe) <= target_bytes:
+            cand_best = probe
+            cand_q = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return cand_best, True, cand_q
 
 
 def _tier3_raster_target(
@@ -318,42 +399,30 @@ def _tier3_raster_target(
         for p in reader.pages
     ]
 
-    dpi_steps = [d for d in (180, 140, 110, 90, min_dpi) if d >= min_dpi]
-    if min_dpi not in dpi_steps:
-        dpi_steps.append(min_dpi)
+    page_count = max(1, len(page_sizes_mm))
+    bytes_per_page = target_bytes / float(page_count)
+    dpi_ladder = [72, 56, 48, 40, 34, 28] if bytes_per_page < 55_000 else [150, 110, 72, 56, 48, 40, 34, 28]
+    if min_dpi > 72:
+        dpi_ladder = [d for d in dpi_ladder if d >= min_dpi] or [min_dpi]
 
     best_bytes: bytes | None = None
-    best_dpi = dpi_steps[0]
+    best_dpi = dpi_ladder[0]
     best_q = 80
 
-    for dpi in dpi_steps:
+    for dpi in dpi_ladder:
+        q_floor = min_quality if dpi >= 56 else min(min_quality, 14)
         rendered = render_pdf_pages(src, dpi=dpi)
         try:
-            low_bytes = _assemble_raster_pdf_bytes(rendered, page_sizes_mm, quality=min_quality)
-            if best_bytes is None or len(low_bytes) < len(best_bytes):
-                best_bytes = low_bytes
-                best_dpi = dpi
-                best_q = min_quality
-
-            if len(low_bytes) > target_bytes:
-                continue
-
-            # Binary search quality inside [min_quality..88]
-            lo, hi = min_quality, 88
-            cand_best = low_bytes
-            cand_q = min_quality
-            for _ in range(6):
-                if lo > hi:
-                    break
-                mid = (lo + hi) // 2
-                probe = _assemble_raster_pdf_bytes(rendered, page_sizes_mm, quality=mid)
-                if len(probe) <= target_bytes:
-                    cand_best = probe
-                    cand_q = mid
-                    lo = mid + 1
-                else:
-                    hi = mid - 1
-            return cand_best, True, dpi, cand_q
+            for gray, scale in ((False, 1.0), (True, 1.0), (True, 0.8)):
+                if scale < 1.0 and dpi > dpi_ladder[-1]:
+                    continue
+                cand_bytes, hit, cand_q = _binary_search_raster_quality(
+                    rendered, page_sizes_mm, target_bytes, q_floor, 85, grayscale=gray, pixel_scale=scale
+                )
+                if best_bytes is None or len(cand_bytes) < len(best_bytes):
+                    best_bytes, best_dpi, best_q = cand_bytes, dpi, cand_q
+                if hit:
+                    return cand_bytes, True, dpi, cand_q
         finally:
             for im in rendered:
                 im.close()
@@ -372,7 +441,7 @@ def compress_pdf(
     min_quality: int = 20,
 ) -> PdfCompressionResult:
     """Compress a PDF using 3-tier lossless, embedded-image, and optional raster passes."""
-    _open_pdf_reader(src)
+    reader = _open_pdf_reader(src)
     src_bytes = src.read_bytes()
     original_bytes = len(src_bytes)
 
@@ -427,7 +496,7 @@ def compress_pdf(
             already_under_target=False,
         )
 
-    # Target bytes specified: check Tier 1 first
+    # Pass 1: check lossless & metadata/object strip
     if len(best_data) <= target_bytes:
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(best_data)
@@ -440,42 +509,65 @@ def compress_pdf(
             already_under_target=False,
         )
 
-    # Tier 2: binary search embedded images across progressive scale steps
-    for scale in (1.0, 0.8, 0.65, 0.5, 0.35):
-        low_t2 = _tier2_recompress_bytes(src_bytes, quality=min_quality, scale=scale)
-        if len(low_t2) < len(best_data):
-            best_data = low_t2
-            best_tier = 2
-        if len(low_t2) <= target_bytes:
-            lo, hi = min_quality, 90
-            cand_best = low_t2
-            for _ in range(6):
-                if lo > hi:
-                    break
-                mid = (lo + hi) // 2
-                probe = _tier2_recompress_bytes(src_bytes, quality=mid, scale=scale)
-                if len(probe) <= target_bytes:
-                    cand_best = probe
-                    lo = mid + 1
-                else:
-                    hi = mid - 1
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(cand_best)
-            return PdfCompressionResult(
-                output_path=dst,
-                original_bytes=original_bytes,
-                output_bytes=len(cand_best),
-                tier_used=2,
-                reached_target=True,
-                already_under_target=False,
-            )
+    # Pass 2: binary search embedded image quality (85 -> 20) & resolution (150 -> 72 -> 50 DPI)
+    has_embedded_images = False
+    for pg in reader.pages:
+        try:
+            if len(list(pg.images)) > 0:
+                has_embedded_images = True
+                break
+        except Exception:
+            continue
 
-    # Tier 3: optional page rasterization if user opted out of preserve_crisp_text
+    if has_embedded_images:
+        pass2_configs = [
+            (150, 1.0, False),
+            (110, 1.0, False),
+            (72, 1.0, False),
+            (50, 1.0, False),
+            (50, 0.72, False),
+            (50, 0.5, False),
+            (50, 0.5, True),
+        ]
+        for target_dpi, scale, gray in pass2_configs:
+            low_t2 = _tier2_recompress_bytes(
+                src_bytes, quality=min_quality, target_dpi=target_dpi, scale=scale, grayscale=gray
+            )
+            if len(low_t2) < len(best_data):
+                best_data = low_t2
+                best_tier = 2
+            if len(low_t2) <= target_bytes:
+                lo, hi = min_quality, 85
+                cand_best = low_t2
+                for _ in range(6):
+                    if lo > hi:
+                        break
+                    mid = (lo + hi) // 2
+                    probe = _tier2_recompress_bytes(
+                        src_bytes, quality=mid, target_dpi=target_dpi, scale=scale, grayscale=gray
+                    )
+                    if len(probe) <= target_bytes:
+                        cand_best = probe
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(cand_best)
+                return PdfCompressionResult(
+                    output_path=dst,
+                    original_bytes=original_bytes,
+                    output_bytes=len(cand_best),
+                    tier_used=2,
+                    reached_target=True,
+                    already_under_target=False,
+                )
+
+    # Pass 3: aggressive page rasterization when user allows rasterizing or clicked aggressive fallback
     warning: str | None = None
     if not preserve_crisp_text:
         try:
             raster_bytes, hit, used_dpi, used_q = _tier3_raster_target(
-                src, target_bytes=target_bytes, min_dpi=min_dpi, min_quality=min_quality
+                src, target_bytes=target_bytes, min_dpi=0, min_quality=min_quality
             )
             if len(raster_bytes) < len(best_data):
                 best_data = raster_bytes
@@ -490,17 +582,18 @@ def compress_pdf(
                     tier_used=3,
                     reached_target=True,
                     already_under_target=False,
-                    warning=f"Rasterized pages at {used_dpi} DPI (Q={used_q}) to hit Target MB.",
+                    warning=f"Rasterized pages at {used_dpi} DPI (Q={used_q}) to hit target.",
                 )
             warning = (
                 f"Reached readability floor ({used_dpi} DPI, Q={used_q}); "
-                "best achievable size exceeds requested target."
+                f"best achievable size is {len(best_data) / 1024:.1f} KB."
             )
         except Exception as exc:
             warning = f"Rasterization unavailable ({exc}); returned best text-preserving compression."
     else:
         warning = (
-            "Preserved crisp vector text; enable 'Strict target MB (rasterize)' to shrink further."
+            f"Best with crisp text: {len(best_data) / 1024:.1f} KB — "
+            f"click Compress aggressively (rasterize pages) to reach {target_bytes / 1024:.1f} KB."
         )
 
     dst.parent.mkdir(parents=True, exist_ok=True)

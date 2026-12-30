@@ -8,6 +8,7 @@ def test_ui_assets_exist_and_contain_zero_external_urls():
         "index.html",
         "styles.css",
         "app.js",
+        "formats.js",
         "manifest.json",
         "sw.js",
         "icons/app-icon.svg",
@@ -23,9 +24,13 @@ def test_ui_assets_exist_and_contain_zero_external_urls():
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     assert 'id="theme-toggle"' in html
     assert 'id="privacy-badge"' in html
-    assert 'id="dropzone"' in html
+    assert 'id="stage-drop-mount"' in html
+    assert 'id="panel-mount"' in html
     assert 'id="queue-list"' in html
-    assert 'id="panel-security"' in html
+    assert 'id="tpl-drop-wheel"' in html
+    assert 'id="tpl-drop-compact"' in html
+    assert 'id="tpl-panel-security"' in html
     assert 'id="sec-password"' in html
     assert 'id="format-wheel"' in html
-    assert "wheel-node" in html
+    assert '<select id="sec-lock-method"' not in html
+    assert 'name="sec-lock-method"' in html

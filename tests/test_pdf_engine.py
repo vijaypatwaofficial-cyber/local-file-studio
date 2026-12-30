@@ -167,3 +167,54 @@ def test_corrupt_pdf_raises_clean_value_error(tmp_path):
     fake.write_text("not a pdf", encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid or corrupted PDF"):
         inspect_pdf(fake)
+
+
+def test_compress_pdf_reaches_small_40kb_and_20kb_targets_via_3_passes(tmp_path):
+    # Case 1: 1-page PDF with an embedded high-detail image (> 60 KB) hits <= 40 KB and <= 20 KB with crisp text preserved
+    img_pdf = tmp_path / "mixed_65kb.pdf"
+    _make_text_plus_photo_pdf(img_pdf, pages=1, img_size=(480, 320), mode="RGB")
+    assert img_pdf.stat().st_size > 55_000
+
+    out_40 = tmp_path / "mixed_40kb.pdf"
+    res_40 = compress_pdf(img_pdf, out_40, target_bytes=40 * 1024, preserve_crisp_text=True)
+    assert res_40.reached_target is True
+    assert res_40.output_bytes <= 40 * 1024
+    assert "Quarterly Report" in (PdfReader(str(out_40)).pages[0].extract_text() or "")
+
+    out_20 = tmp_path / "mixed_20kb.pdf"
+    res_20 = compress_pdf(img_pdf, out_20, target_bytes=20 * 1024, preserve_crisp_text=True)
+    assert res_20.reached_target is True
+    assert res_20.output_bytes <= 20 * 1024
+
+    # Case 2: 1-page vector-dense PDF (~62.5 KB) where Pass 1/2 alone cannot fit <= 40 KB -> clear crisp floor + Pass 3 hits <= 40 KB & <= 20 KB
+    import random
+    rng = random.Random(7)
+    vec_pdf = tmp_path / "vector_1p.pdf"
+    pdf = FPDF()
+    family = configure_fpdf_fonts(pdf, "Vector floor check")
+    pdf.add_page()
+    pdf.set_font(family, size=11)
+    pdf.cell(0, 8, "Vector floor check")
+    for _ in range(3150):
+        x1 = round(rng.uniform(10, 195), 2)
+        y1 = round(rng.uniform(20, 280), 2)
+        pdf.line(x1, y1, round(x1 + rng.uniform(-6, 6), 2), round(y1 + rng.uniform(-6, 6), 2))
+    pdf.output(str(vec_pdf))
+    vec_orig = vec_pdf.stat().st_size
+    assert vec_orig > 55_000
+
+    crisp_out = tmp_path / "vec_crisp.pdf"
+    res_crisp = compress_pdf(vec_pdf, crisp_out, target_bytes=40 * 1024, preserve_crisp_text=True)
+    assert res_crisp.reached_target is False
+    assert "Best with crisp text:" in (res_crisp.warning or "")
+
+    agg_40 = tmp_path / "vec_agg_40.pdf"
+    res_agg_40 = compress_pdf(vec_pdf, agg_40, target_bytes=40 * 1024, preserve_crisp_text=False)
+    assert res_agg_40.reached_target is True
+    assert res_agg_40.output_bytes <= 40 * 1024
+    assert res_agg_40.output_bytes < vec_orig
+
+    agg_20 = tmp_path / "vec_agg_20.pdf"
+    res_agg_20 = compress_pdf(vec_pdf, agg_20, target_bytes=20 * 1024, preserve_crisp_text=False)
+    assert res_agg_20.reached_target is True
+    assert res_agg_20.output_bytes <= 20 * 1024

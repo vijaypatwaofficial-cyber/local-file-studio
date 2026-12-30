@@ -116,7 +116,16 @@ class JobManager:
             min_quality=self.settings.min_quality,
         )
         warns = [res.warning] if res.warning else []
-        details = {"tier_used": res.tier_used, "reached_target": res.reached_target}
+        details = {
+            "tier_used": res.tier_used,
+            "reached_target": res.reached_target,
+            "preserve_crisp_text": req.preserve_crisp_text,
+            "target_bytes_requested": req.target_bytes,
+            "best_achievable_bytes": res.output_bytes,
+            "can_rasterize_aggressively": bool(
+                not res.reached_target and req.preserve_crisp_text and req.target_bytes is not None
+            ),
+        }
         return res.output_path, warns, details
 
     def _process_single_convert(
@@ -143,13 +152,13 @@ class JobManager:
                 details.update(c_det)
                 return final_pdf, f"{stem}.pdf", warnings, details
             out_img = work_dir / f"{stem}.{tgt}"
-            convert_image(src, out_img, tgt)
+            convert_image(src, out_img, tgt, quality=req.convert_quality)
             return out_img, f"{stem}.{tgt}", warnings, details
 
         if ext == "pdf":
             if tgt in {"png", "jpg", "jpeg", "webp"}:
                 img_dir = work_dir / f"pages_{rec.info.file_id}"
-                imgs = pdf_to_images(src, img_dir, fmt=tgt)
+                imgs = pdf_to_images(src, img_dir, fmt=tgt, dpi=req.pdf_dpi)
                 if len(imgs) == 1:
                     out_name = f"{stem}.{ 'jpg' if tgt == 'jpeg' else tgt }"
                     return imgs[0], out_name, warnings, details
@@ -237,6 +246,12 @@ class JobManager:
                     "already_under_target": res.already_under_target,
                     "reached_target": res.reached_target,
                     "tier_used": res.tier_used,
+                    "preserve_crisp_text": req.preserve_crisp_text,
+                    "target_bytes_requested": item_target_bytes,
+                    "best_achievable_bytes": res.output_bytes,
+                    "can_rasterize_aggressively": bool(
+                        not res.reached_target and req.preserve_crisp_text and item_target_bytes is not None
+                    ),
                 },
             )
 

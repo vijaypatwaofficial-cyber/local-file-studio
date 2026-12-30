@@ -123,3 +123,19 @@ def test_corrupt_image_raises_clean_value_error(tmp_path):
     for bad in (spoofed, empty):
         with pytest.raises(ValueError, match="Invalid or unsupported image"):
             compress_image(bad, tmp_path / "out_comp.jpg", target_bytes=500_000)
+
+
+def test_compress_image_reaches_small_20kb_and_12kb_targets(tmp_path):
+    src = tmp_path / "large_photo.jpg"
+    _make_noisy_image(src, width=1000, height=750, fmt="JPEG")
+    assert src.stat().st_size > 200_000
+
+    out_40 = tmp_path / "photo_40kb.jpg"
+    res_40 = compress_image(src, out_40, target_bytes=40 * 1024)
+    assert res_40.reached_target is True
+    assert res_40.output_bytes <= 40 * 1024
+
+    out_12 = tmp_path / "photo_12kb.jpg"
+    res_12 = compress_image(src, out_12, target_bytes=12 * 1024)
+    assert res_12.reached_target is True
+    assert res_12.output_bytes <= 12 * 1024

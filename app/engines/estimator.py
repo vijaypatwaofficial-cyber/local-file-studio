@@ -151,28 +151,29 @@ def _estimate_pdf(
     non_img_bytes = max(4096, original_bytes - img_bytes)
 
     if img_bytes > 0:
-        est_rec = int(non_img_bytes * 0.85 + img_bytes * 0.30)
-        est_min_crisp = int(non_img_bytes * 0.85 + img_bytes * 0.08)
+        est_rec = int(non_img_bytes * 0.82 + img_bytes * 0.25)
+        est_min_crisp = int(non_img_bytes * 0.72 + img_bytes * 0.05)
     else:
-        est_rec = int(original_bytes * 0.95)
-        est_min_crisp = int(original_bytes * 0.90)
+        est_rec = int(original_bytes * 0.90)
+        est_min_crisp = int(original_bytes * 0.75)
 
-    est_min_raster = max(8192, pages * 18_000)
+    est_min_raster = max(6144, pages * 9_500)
     est_min = est_min_crisp if preserve_crisp_text else min(est_min_crisp, est_min_raster)
     est_rec = max(est_min, min(original_bytes, est_rec))
     feas = _classify_feasibility(original_bytes, est_min, est_rec, target_bytes)
 
     if feas == FeasibilityStatus.ALREADY_UNDER_TARGET:
-        hint = "Already under target MB; PDF will stay untouched."
-    elif img_bytes > 0:
+        hint = "Already under target size; PDF will stay untouched."
+    elif img_bytes > 0 and feas != FeasibilityStatus.BELOW_FLOOR:
         hint = f"Will recompress {info['embedded_image_count']} embedded image(s) while keeping crisp vector text."
     elif preserve_crisp_text:
+        min_kb = max(1.0, est_min / 1024.0)
         hint = (
-            f"Text/vector PDF floor is ~{est_min // 1024} KB with crisp text preserved; "
-            "enable Strict rasterize mode to shrink further."
+            f"Best with crisp text: ~{min_kb:.1f} KB — "
+            "click Compress aggressively (rasterize pages) or uncheck Preserve crisp text to hit lower KB targets."
         )
     else:
-        hint = f"Will rasterize {pages} page(s) down to 72 DPI minimum if needed to hit target."
+        hint = f"Will rasterize {pages} page(s) to compact JPEG streams (down to ~28 DPI / grayscale if needed) to hit target."
 
     return ItemEstimate(
         path=path,

@@ -136,6 +136,8 @@ class JobCreateRequest(BaseModel):
     target_format: str | None = None
     page_size: str = "fit"
     combine_images_to_pdf: bool = False
+    convert_quality: int | None = Field(default=None, ge=20, le=100)
+    pdf_dpi: int = Field(default=150, ge=72, le=300)
     preset: CompressionPreset | None = None
     target_bytes: int | None = Field(default=None, gt=0)
     scope: TargetScope = TargetScope.EACH_FILE

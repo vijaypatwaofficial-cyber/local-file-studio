@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#090d16" id="meta-theme-color">
+  <meta name="theme-color" content="#080c15" id="meta-theme-color">
   <title>Local File Studio — Offline Converter &amp; Target-MB Compressor</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icons/app-icon.svg" type="image/svg+xml">
@@ -31,7 +31,7 @@
         </div>
         <div class="brand-copy">
           <h1>Local File Studio</h1>
-          <span class="brand-sub">Offline Converter · Target-MB Tuner · ZIP Lab</span>
+          <span class="brand-sub">Offline Converter · Target-MB Tuner · ZIP &amp; AES-256 Lab</span>
         </div>
       </div>
 
@@ -95,56 +95,12 @@
     </nav>
 
     <div class="workspace-grid">
-      <!-- Left: Dropzone + Unified Batch Queue + Job Results -->
+      <!-- Left: Dynamic Dropzone/Wheel + Compact Batch Queue + Auto-Collapsed Results -->
       <section class="stage-column">
-        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop files here or tap to browse">
-          <input id="file-input" type="file" multiple class="sr-only">
-          <div id="format-wheel" class="format-wheel">
-            <svg class="wheel-svg" viewBox="0 0 420 420" aria-hidden="true">
-              <defs>
-                <radialGradient id="wheelAura" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#6366f1" stop-opacity="0.20"/>
-                  <stop offset="65%" stop-color="#6366f1" stop-opacity="0.06"/>
-                  <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
-                </radialGradient>
-              </defs>
-              <circle cx="210" cy="210" r="204" fill="url(#wheelAura)"/>
-              <circle cx="210" cy="210" r="198" class="wheel-halo-ring"/>
-              <circle cx="210" cy="210" r="170" class="wheel-orbit-ring"/>
-              <circle cx="210" cy="210" r="126" class="wheel-inner-ring"/>
-              <g id="wheel-ticks" class="wheel-ticks"></g>
-              <g id="wheel-dots" class="wheel-dots"></g>
-            </svg>
+        <input id="file-input" type="file" multiple class="sr-only">
+        <div id="stage-drop-mount"></div>
 
-            <div class="wheel-hub">
-              <div class="dropzone-art" aria-hidden="true">
-                <svg viewBox="0 0 64 64" fill="none">
-                  <rect x="10" y="14" width="32" height="40" rx="6" class="art-back"/>
-                  <rect x="22" y="10" width="32" height="40" rx="6" class="art-front"/>
-                  <path d="M38 35V22m0 0l-5 5m5-5l5 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </div>
-              <div class="dropzone-text">
-                <h2>Drop files here or <span class="accent-link">browse device</span></h2>
-                <p>Runs completely offline on your machine.</p>
-              </div>
-            </div>
-
-            <button type="button" class="wheel-node" data-wheel-fmt="pptx" style="left:50%;top:9.5%">PPTX</button>
-            <button type="button" class="wheel-node" data-wheel-fmt="docx" style="left:73.8%;top:17.2%">DOCX</button>
-            <button type="button" class="wheel-node" data-wheel-fmt="xlsx" style="left:88.5%;top:37.5%">XLSX</button>
-            <button type="button" class="wheel-node" data-wheel-fmt="pdf" style="left:88.5%;top:62.5%">PDF</button>
-            <button type="button" class="wheel-node" data-wheel-fmt="jpg" style="left:73.8%;top:82.8%">JPG</button>
-            <button type="button" class="wheel-node" data-wheel-fmt="png" style="left:50%;top:90.5%">PNG</button>
-            <button type="button" class="wheel-node" data-wheel-fmt="webp" style="left:26.2%;top:82.8%">WebP</button>
-            <button type="button" class="wheel-node" data-wheel-fmt="md" style="left:11.5%;top:62.5%">MD</button>
-            <button type="button" class="wheel-node" data-wheel-fmt="zip" style="left:11.5%;top:37.5%">ZIP</button>
-            <button type="button" class="wheel-node" data-wheel-fmt="lfsenc" style="left:26.2%;top:17.2%">LFSENC</button>
-          </div>
-          <div id="wheel-target-hint" class="wheel-status-hint">Click a format on the wheel or drop files to highlight your target format</div>
-        </div>
-
-        <div class="queue-header">
+        <div class="queue-header" id="queue-header">
           <div class="queue-title-wrap">
             <h3>Batch Queue</h3>
             <span id="queue-count-badge" class="count-pill">0 files</span>
@@ -157,7 +113,7 @@
         </div>
 
         <div id="empty-queue-hint" class="empty-state">
-          <p>Queue is empty. Add photos, PowerPoint slides, Word docs, PDFs, or ZIP archives to preview target sizes and convert offline.</p>
+          <p>Queue is empty. Add photos, PowerPoint slides, Word docs, PDFs, or ZIP archives to preview target sizes and process offline.</p>
         </div>
 
         <div id="queue-list" class="queue-list" aria-live="polite"></div>
@@ -167,13 +123,14 @@
             <div class="queue-title-wrap">
               <h3>Completed Outputs</h3>
               <span id="job-summary-pill" class="savings-pill"></span>
+              <span id="job-failed-pill" class="failed-pill hidden"></span>
             </div>
             <div class="queue-header-actions">
               <a id="download-all-link" class="primary-btn-sm hidden" download>
                 <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
                 </svg>
-                <span>Download All (.zip)</span>
+                <span id="download-all-label">Download All (.zip)</span>
               </a>
             </div>
           </div>
@@ -181,272 +138,11 @@
         </section>
       </section>
 
-      <!-- Right: Studio Controls Panel -->
+      <!-- Right: Mounted Context Panel + Estimator + Primary CTA -->
       <aside class="controls-column">
         <div class="panel-card">
-          <!-- Mode: Convert -->
-          <div id="panel-convert" class="mode-panel">
-            <div class="panel-head">
-              <h3>Target Format</h3>
-              <span class="panel-note" id="convert-compat-note">Pick format for queued files</span>
-            </div>
+          <div id="panel-mount"></div>
 
-            <div class="target-grid" id="convert-format-grid">
-              <button type="button" class="target-chip active" data-fmt="pdf">PDF</button>
-              <button type="button" class="target-chip" data-fmt="jpg">JPG</button>
-              <button type="button" class="target-chip" data-fmt="png">PNG</button>
-              <button type="button" class="target-chip" data-fmt="webp">WebP</button>
-              <button type="button" class="target-chip" data-fmt="docx">DOCX</button>
-              <button type="button" class="target-chip" data-fmt="txt">TXT</button>
-              <button type="button" class="target-chip" data-fmt="md">MD</button>
-              <button type="button" class="target-chip" data-fmt="html">HTML</button>
-              <button type="button" class="target-chip" data-fmt="xlsx">XLSX</button>
-              <button type="button" class="target-chip" data-fmt="csv">CSV</button>
-            </div>
-
-            <div id="image-pdf-options" class="sub-box">
-              <label class="switch-row">
-                <span>Combine multiple images into one PDF</span>
-                <input type="checkbox" id="combine-images-pdf" checked>
-              </label>
-              <div class="inline-row">
-                <label for="pdf-page-size">Page layout</label>
-                <select id="pdf-page-size" class="select-input">
-                  <option value="fit">Fit to Image</option>
-                  <option value="a4">A4 Portrait</option>
-                  <option value="letter">US Letter</option>
-                </select>
-              </div>
-            </div>
-
-            <div id="onepass-compress-box" class="sub-box">
-              <label class="switch-row">
-                <span>Also shrink output PDF (Target MB)</span>
-                <input type="checkbox" id="convert-also-compress">
-              </label>
-              <div id="convert-compress-controls" class="nested-controls hidden"></div>
-            </div>
-          </div>
-
-          <!-- Mode: Compress & Target MB -->
-          <div id="panel-compress" class="mode-panel hidden">
-            <div class="panel-head">
-              <h3>Smart Compression</h3>
-              <span class="panel-note">Auto-tunes quality &amp; resolution</span>
-            </div>
-
-            <div id="compress-shared-controls" class="stack-gap">
-              <div class="segmented" role="group" aria-label="Compression strategy">
-                <button type="button" class="seg-btn active" data-comp-kind="target">Target Size (MB)</button>
-                <button type="button" class="seg-btn" data-comp-kind="preset">Quality Preset</button>
-              </div>
-
-              <div id="compress-target-wrap" class="stack-gap">
-                <div class="target-input-row">
-                  <div class="number-input-group">
-                    <input type="number" id="target-size-input" min="0.05" step="0.5" value="10" aria-label="Target file size">
-                    <div class="unit-switch">
-                      <button type="button" class="unit-btn active" data-unit="mb">MB</button>
-                      <button type="button" class="unit-btn" data-unit="kb">KB</button>
-                    </div>
-                  </div>
-                </div>
-
-                <input type="range" id="target-size-slider" class="range-slider" min="1" max="100" value="20" aria-label="Target size slider">
-
-                <div class="quick-chips" id="quick-size-chips">
-                  <button type="button" class="chip-sm" data-bytes="512000">500 KB</button>
-                  <button type="button" class="chip-sm" data-bytes="1048576">1 MB</button>
-                  <button type="button" class="chip-sm" data-bytes="2097152">2 MB</button>
-                  <button type="button" class="chip-sm" data-bytes="5242880">5 MB</button>
-                  <button type="button" class="chip-sm active" data-bytes="10485760">10 MB</button>
-                  <button type="button" class="chip-sm" data-bytes="26214400">25 MB</button>
-                </div>
-
-                <div class="sub-box" id="scope-toggle-box">
-                  <div class="field-label">Multi-file target applies to</div>
-                  <div class="segmented" role="group" aria-label="Target scope">
-                    <button type="button" class="seg-btn active" data-scope="each_file">Each file</button>
-                    <button type="button" class="seg-btn" data-scope="total_batch">Total batch (ZIP)</button>
-                  </div>
-                </div>
-              </div>
-
-              <div id="compress-preset-wrap" class="stack-gap hidden">
-                <div class="preset-cards">
-                  <button type="button" class="preset-card" data-preset="light">
-                    <strong>Light</strong>
-                    <span>Near-lossless (~88%)</span>
-                  </button>
-                  <button type="button" class="preset-card active" data-preset="medium">
-                    <strong>Medium</strong>
-                    <span>Balanced savings (~72%)</span>
-                  </button>
-                  <button type="button" class="preset-card" data-preset="high">
-                    <strong>High</strong>
-                    <span>Maximum reduction</span>
-                  </button>
-                </div>
-              </div>
-
-              <div class="sub-box">
-                <label class="switch-row">
-                  <div>
-                    <div>Preserve crisp PDF text</div>
-                    <small>Uncheck to allow page rasterization down to 72 DPI</small>
-                  </div>
-                  <input type="checkbox" id="preserve-crisp-text" checked>
-                </label>
-                <label class="switch-row" id="png-fallback-row">
-                  <div>
-                    <div>Allow PNG → WebP conversion</div>
-                    <small>Helps hit tight MB targets on photo PNGs</small>
-                  </div>
-                  <input type="checkbox" id="allow-png-fallback" checked>
-                </label>
-              </div>
-            </div>
-          </div>
-
-          <!-- Mode: Zip / Unzip -->
-          <div id="panel-archive" class="mode-panel hidden">
-            <div class="panel-head">
-              <h3>Archive Tools</h3>
-              <span class="panel-note">Zip-Slip &amp; zip-bomb hardened</span>
-            </div>
-
-            <div class="segmented" role="group" aria-label="Archive operation">
-              <button type="button" class="seg-btn active" data-archive-op="zip">Create ZIP</button>
-              <button type="button" class="seg-btn" data-archive-op="unzip">Unzip &amp; Inspect</button>
-            </div>
-
-            <div id="zip-create-opts" class="stack-gap">
-              <div class="field-stack">
-                <label class="field-label" for="archive-name-input">Archive filename</label>
-                <input type="text" id="archive-name-input" class="text-input" value="bundle.zip" placeholder="bundle.zip">
-              </div>
-              <div class="field-stack">
-                <label class="field-label" for="zip-compression-select">Compression method</label>
-                <select id="zip-compression-select" class="select-input">
-                  <option value="deflate">Standard Deflate (Universal)</option>
-                  <option value="lzma">Maximum LZMA (Smallest)</option>
-                </select>
-              </div>
-            </div>
-
-            <div id="zip-extract-opts" class="sub-box hidden">
-              <p class="panel-note">Drop one or more <code>.zip</code> archives to inspect their contents and extract every file safely.</p>
-            </div>
-          </div>
-
-          <!-- Mode: Merge / Split PDF -->
-          <div id="panel-pdf_tools" class="mode-panel hidden">
-            <div class="panel-head">
-              <h3>PDF Organizer</h3>
-              <span class="panel-note">Reorder, merge, or split pages</span>
-            </div>
-
-            <div class="segmented" role="group" aria-label="PDF tool">
-              <button type="button" class="seg-btn active" data-pdf-op="merge_pdf">Merge PDFs</button>
-              <button type="button" class="seg-btn" data-pdf-op="split_pdf">Split PDF</button>
-            </div>
-
-            <div id="pdf-merge-opts" class="stack-gap">
-              <p class="panel-note">Use ↑ / ↓ arrows on queued PDF cards to arrange merge order.</p>
-              <div class="sub-box">
-                <label class="switch-row">
-                  <span>Also compress merged PDF (Target MB)</span>
-                  <input type="checkbox" id="merge-also-compress">
-                </label>
-                <div id="merge-compress-controls" class="nested-controls hidden"></div>
-              </div>
-            </div>
-
-            <div id="pdf-split-opts" class="stack-gap hidden">
-              <div class="segmented" role="group" aria-label="Split mode">
-                <button type="button" class="seg-btn active" data-split-mode="burst">Every Page</button>
-                <button type="button" class="seg-btn" data-split-mode="ranges">Page Ranges</button>
-              </div>
-              <div id="split-ranges-wrap" class="field-stack hidden">
-                <label class="field-label" for="split-ranges-input">Page ranges (e.g. 1-3, 5, 7-9)</label>
-                <input type="text" id="split-ranges-input" class="text-input" placeholder="1-3, 5, 7-9">
-              </div>
-            </div>
-          </div>
-
-          <!-- Mode: Lock / Unlock (AES-256) -->
-          <div id="panel-security" class="mode-panel hidden">
-            <div class="panel-head">
-              <h3>Password Security</h3>
-              <span class="panel-note">Offline AES-256 encryption</span>
-            </div>
-
-            <div class="segmented" role="group" aria-label="Security operation">
-              <button type="button" class="seg-btn active" data-sec-op="lock">Lock Files</button>
-              <button type="button" class="seg-btn" data-sec-op="unlock">Unlock Files</button>
-            </div>
-
-            <div class="field-stack">
-              <label class="field-label" for="sec-password">Password</label>
-              <div class="password-input-wrap">
-                <input type="password" id="sec-password" class="text-input" placeholder="Enter strong password" autocomplete="new-password">
-                <button type="button" id="sec-toggle-eye" class="mini-btn" aria-label="Show or hide password" title="Show/hide password">
-                  <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                    <circle cx="12" cy="12" r="3"/>
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            <div id="sec-lock-only-opts" class="stack-gap">
-              <div class="field-stack">
-                <label class="field-label" for="sec-password-confirm">Confirm password</label>
-                <input type="password" id="sec-password-confirm" class="text-input" placeholder="Re-enter password" autocomplete="new-password">
-              </div>
-
-              <div class="strength-box">
-                <div class="strength-head">
-                  <span>Password strength</span>
-                  <strong id="sec-strength-label">Enter password</strong>
-                </div>
-                <div class="strength-bars" id="sec-strength-bars" data-level="0">
-                  <span></span><span></span><span></span><span></span>
-                </div>
-                <small id="sec-strength-hint" class="panel-note">Use 12+ chars with uppercase, numbers, and symbols.</small>
-              </div>
-
-              <div class="field-stack">
-                <label class="field-label" for="sec-lock-method">Encryption mode</label>
-                <select id="sec-lock-method" class="select-input">
-                  <option value="auto">Smart Lock (Native PDF / Office, .lfsenc Vault for others)</option>
-                  <option value="vault">Maximum Vault (.lfsenc AES-256-GCM for all files)</option>
-                </select>
-              </div>
-
-              <div id="sec-pdf-perms" class="sub-box">
-                <div class="field-label">PDF viewer permissions</div>
-                <label class="switch-row">
-                  <span>Allow printing</span>
-                  <input type="checkbox" id="sec-allow-print" checked>
-                </label>
-                <label class="switch-row">
-                  <span>Allow copying text &amp; images</span>
-                  <input type="checkbox" id="sec-allow-copy" checked>
-                </label>
-                <label class="switch-row">
-                  <span>Allow editing / annotations</span>
-                  <input type="checkbox" id="sec-allow-modify">
-                </label>
-              </div>
-            </div>
-
-            <div class="sub-box">
-              <p class="panel-note">Passwords stay strictly in memory for this run and are never saved. If lost, AES-256 locked files cannot be recovered.</p>
-            </div>
-          </div>
-
-          <!-- Live Estimator Summary Box -->
           <div id="estimate-banner" class="estimate-banner hidden">
             <div class="estimate-banner-top">
               <span class="estimate-label">Live Preview</span>
@@ -458,9 +154,9 @@
               <strong id="estimate-range-total" class="mono-num">—</strong>
             </div>
             <p id="estimate-summary-hint" class="estimate-hint"></p>
+            <div id="estimate-raster-action" class="estimate-action hidden"></div>
           </div>
 
-          <!-- Desktop Run Action -->
           <div class="panel-footer">
             <button type="button" id="run-batch-btn" class="primary-btn" disabled>
               <span id="run-batch-label">Add files to start</span>
@@ -500,6 +196,371 @@
       </div>
     </div>
   </div>
+
+  <!-- Unmounted Templates: Only active tab nodes enter live DOM -->
+  <template id="tpl-drop-wheel">
+    <div id="dropzone" class="dropzone dropzone-wheel" tabindex="0" role="button" aria-label="Drop files onto format wheel or tap to browse">
+      <div id="format-wheel" class="format-wheel">
+        <svg class="wheel-svg" viewBox="0 0 420 420" aria-hidden="true">
+          <circle cx="210" cy="210" r="196" class="wheel-halo-ring"/>
+          <circle cx="210" cy="210" r="170" class="wheel-orbit-ring"/>
+          <circle cx="210" cy="210" r="126" class="wheel-inner-ring"/>
+          <g id="wheel-ticks" class="wheel-ticks"></g>
+          <g id="wheel-dots" class="wheel-dots"></g>
+        </svg>
+
+        <div class="wheel-hub">
+          <div class="dropzone-art" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none">
+              <rect x="10" y="14" width="32" height="40" rx="6" class="art-back"/>
+              <rect x="22" y="10" width="32" height="40" rx="6" class="art-front"/>
+              <path d="M38 35V22m0 0l-5 5m5-5l5 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="dropzone-text">
+            <h2>Drop files here</h2>
+            <p class="dropzone-browse"><span class="accent-link">or browse device</span></p>
+            <span class="wheel-offline-note">Runs completely offline</span>
+          </div>
+        </div>
+
+        <div id="wheel-nodes-layer"></div>
+      </div>
+      <div id="wheel-target-hint" class="wheel-status-hint">Click a format on the wheel or drop files to convert</div>
+    </div>
+  </template>
+
+  <template id="tpl-drop-compact">
+    <div id="dropzone" class="dropzone dropzone-compact" tabindex="0" role="button" aria-label="Drop files here or tap to browse">
+      <div class="compact-drop-row">
+        <div class="dropzone-art compact-art" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none">
+            <rect x="10" y="14" width="32" height="40" rx="6" class="art-back"/>
+            <rect x="22" y="10" width="32" height="40" rx="6" class="art-front"/>
+            <path d="M38 35V22m0 0l-5 5m5-5l5 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="compact-drop-copy">
+          <h2>Drop files here <span class="accent-link">or browse device</span></h2>
+          <p id="compact-drop-summary">100% offline processing on your machine</p>
+        </div>
+        <span id="compact-staged-pill" class="count-pill">0 files</span>
+      </div>
+      <div id="compact-pdf-summary" class="compact-pdf-summary hidden"></div>
+    </div>
+  </template>
+
+  <template id="tpl-panel-convert">
+    <div id="panel-convert" class="mode-panel">
+      <div class="panel-head">
+        <h3>Context Settings</h3>
+        <span class="panel-note" id="convert-compat-note">Target selected on wheel</span>
+      </div>
+
+      <div id="convert-target-summary" class="context-target-card">
+        <div class="context-target-top">
+          <span class="panel-note">Selected Target</span>
+          <strong id="context-target-badge" class="target-pill-lg">PDF</strong>
+        </div>
+        <p id="context-target-desc" class="panel-note">Universal fixed-layout PDF document</p>
+        <div id="convert-compat-error" class="error-line hidden"></div>
+      </div>
+
+      <!-- Narrow viewport (<640px) fallback format selector from shared CONVERT_TARGETS -->
+      <div id="mobile-convert-grid" class="target-grid mobile-only-grid"></div>
+
+      <div id="image-pdf-options" class="sub-box hidden">
+        <label class="switch-row">
+          <span>Combine multiple images into one PDF</span>
+          <input type="checkbox" id="combine-images-pdf" checked>
+        </label>
+        <div class="inline-row">
+          <label for="pdf-page-size">Page layout</label>
+          <select id="pdf-page-size" class="select-input">
+            <option value="fit">Fit to Image</option>
+            <option value="a4">A4 Portrait</option>
+            <option value="letter">US Letter</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="pdf-image-options" class="sub-box hidden">
+        <div class="inline-row">
+          <label for="pdf-export-dpi">Render resolution</label>
+          <select id="pdf-export-dpi" class="select-input">
+            <option value="110">110 DPI (Fast / Small)</option>
+            <option value="150" selected>150 DPI (Balanced)</option>
+            <option value="220">220 DPI (Crisp Print)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="image-quality-options" class="sub-box hidden">
+        <div class="inline-row">
+          <label for="convert-img-quality">Output quality</label>
+          <select id="convert-img-quality" class="select-input">
+            <option value="92" selected>92% (High Quality)</option>
+            <option value="82">82% (Balanced)</option>
+            <option value="70">70% (Compact)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="onepass-compress-box" class="sub-box">
+        <label class="switch-row">
+          <span>Also shrink output PDF (Target MB)</span>
+          <input type="checkbox" id="convert-also-compress">
+        </label>
+        <div id="convert-compress-controls" class="nested-controls hidden"></div>
+      </div>
+    </div>
+  </template>
+
+  <template id="tpl-panel-compress">
+    <div id="panel-compress" class="mode-panel">
+      <div class="panel-head">
+        <h3>Smart Compression</h3>
+        <span class="panel-note">Auto-tunes quality &amp; resolution</span>
+      </div>
+      <div id="compress-panel-host"></div>
+    </div>
+  </template>
+
+  <template id="tpl-compress-controls">
+    <div id="compress-shared-controls" class="stack-gap">
+      <div class="segmented" role="group" aria-label="Compression strategy">
+        <button type="button" class="seg-btn active" data-comp-kind="target">Target Size</button>
+        <button type="button" class="seg-btn" data-comp-kind="preset">Quality Preset</button>
+      </div>
+
+      <div id="compress-target-wrap" class="stack-gap">
+        <div class="target-input-row">
+          <div class="number-input-group">
+            <input type="number" id="target-size-input" min="0.01" max="50" step="any" value="10" aria-label="Target file size">
+            <div class="unit-switch">
+              <button type="button" class="unit-btn active" data-unit="mb">MB</button>
+              <button type="button" class="unit-btn" data-unit="kb">KB</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="slider-wrap">
+          <input type="range" id="target-size-slider" class="range-slider" min="0" max="1000" step="1" value="812" aria-label="Target size logarithmic slider">
+          <div class="slider-scale" aria-hidden="true">
+            <span>10 KB</span><span class="hide-xs">50 KB</span><span>100 KB</span><span>500 KB</span><span>1 MB</span><span class="hide-xs">5 MB</span><span>10 MB</span><span>50 MB</span>
+          </div>
+        </div>
+
+        <div class="quick-chips" id="quick-size-chips">
+          <button type="button" class="chip-sm" data-bytes="20480">20 KB</button>
+          <button type="button" class="chip-sm" data-bytes="40960">40 KB</button>
+          <button type="button" class="chip-sm" data-bytes="102400">100 KB</button>
+          <button type="button" class="chip-sm" data-bytes="512000">500 KB</button>
+          <button type="button" class="chip-sm" data-bytes="1048576">1 MB</button>
+          <button type="button" class="chip-sm" data-bytes="5242880">5 MB</button>
+          <button type="button" class="chip-sm active" data-bytes="10485760">10 MB</button>
+          <button type="button" class="chip-sm" data-bytes="26214400">25 MB</button>
+        </div>
+
+        <div class="sub-box" id="scope-toggle-box">
+          <div class="field-label">Multi-file target applies to</div>
+          <div class="segmented" role="group" aria-label="Target scope">
+            <button type="button" class="seg-btn active" data-scope="each_file">Each file</button>
+            <button type="button" class="seg-btn" data-scope="total_batch">Total batch (ZIP)</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="compress-preset-wrap" class="stack-gap hidden">
+        <div class="preset-cards">
+          <button type="button" class="preset-card" data-preset="light">
+            <strong>Light</strong>
+            <span>Near-lossless (~88%)</span>
+          </button>
+          <button type="button" class="preset-card active" data-preset="medium">
+            <strong>Medium</strong>
+            <span>Balanced savings (~72%)</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="high">
+            <strong>High</strong>
+            <span>Maximum reduction</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sub-box">
+        <label class="switch-row">
+          <div>
+            <div>Preserve crisp PDF text</div>
+            <small>Uncheck to rasterize pages when hitting strict KB targets</small>
+          </div>
+          <input type="checkbox" id="preserve-crisp-text" checked>
+        </label>
+        <label class="switch-row" id="png-fallback-row">
+          <div>
+            <div>Allow PNG → WebP conversion</div>
+            <small>Helps hit tight MB targets on photo PNGs</small>
+          </div>
+          <input type="checkbox" id="allow-png-fallback" checked>
+        </label>
+      </div>
+    </div>
+  </template>
+
+  <template id="tpl-panel-archive">
+    <div id="panel-archive" class="mode-panel">
+      <div class="panel-head">
+        <h3>Archive Tools</h3>
+        <span class="panel-note">Zip-Slip &amp; zip-bomb hardened</span>
+      </div>
+
+      <div class="segmented" role="group" aria-label="Archive operation">
+        <button type="button" class="seg-btn active" data-archive-op="zip">Create ZIP</button>
+        <button type="button" class="seg-btn" data-archive-op="unzip">Unzip &amp; Inspect</button>
+      </div>
+
+      <div id="zip-create-opts" class="stack-gap">
+        <div class="field-stack">
+          <label class="field-label" for="archive-name-input">Archive filename</label>
+          <input type="text" id="archive-name-input" class="text-input" value="bundle.zip" placeholder="bundle.zip">
+        </div>
+        <div class="field-stack">
+          <label class="field-label" for="zip-compression-select">Compression method</label>
+          <select id="zip-compression-select" class="select-input">
+            <option value="deflate">Standard Deflate (Universal)</option>
+            <option value="lzma">Maximum LZMA (Smallest)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="zip-extract-opts" class="sub-box hidden">
+        <p class="panel-note">Drop one or more <code>.zip</code> archives to inspect their contents and extract every file safely.</p>
+      </div>
+    </div>
+  </template>
+
+  <template id="tpl-panel-pdf_tools">
+    <div id="panel-pdf_tools" class="mode-panel">
+      <div class="panel-head">
+        <h3>PDF Organizer</h3>
+        <span class="panel-note">Reorder, merge, or split pages</span>
+      </div>
+
+      <div class="segmented" role="group" aria-label="PDF tool">
+        <button type="button" class="seg-btn active" data-pdf-op="merge_pdf">Merge PDFs</button>
+        <button type="button" class="seg-btn" data-pdf-op="split_pdf">Split PDF</button>
+      </div>
+
+      <div id="pdf-merge-opts" class="stack-gap">
+        <p class="panel-note">Use ↑ / ↓ arrows on queued PDF rows to arrange merge order.</p>
+        <div class="sub-box">
+          <label class="switch-row">
+            <span>Also compress merged PDF (Target MB)</span>
+            <input type="checkbox" id="merge-also-compress">
+          </label>
+          <div id="merge-compress-controls" class="nested-controls hidden"></div>
+        </div>
+      </div>
+
+      <div id="pdf-split-opts" class="stack-gap hidden">
+        <div class="segmented" role="group" aria-label="Split mode">
+          <button type="button" class="seg-btn active" data-split-mode="burst">Every Page</button>
+          <button type="button" class="seg-btn" data-split-mode="ranges">Page Ranges</button>
+        </div>
+        <div id="split-ranges-wrap" class="field-stack hidden">
+          <label class="field-label" for="split-ranges-input">Page ranges (e.g. 1-3, 5, 7-9)</label>
+          <input type="text" id="split-ranges-input" class="text-input" placeholder="1-3, 5, 7-9">
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <template id="tpl-panel-security">
+    <div id="panel-security" class="mode-panel">
+      <div class="panel-head">
+        <h3>Password Security</h3>
+        <span class="panel-note">Offline AES-256 encryption</span>
+      </div>
+
+      <div class="segmented" role="group" aria-label="Security operation">
+        <button type="button" class="seg-btn active" data-sec-op="lock">Lock Files</button>
+        <button type="button" class="seg-btn" data-sec-op="unlock">Unlock Files</button>
+      </div>
+
+      <div class="field-stack">
+        <label class="field-label" for="sec-password">Password</label>
+        <div class="password-input-wrap">
+          <input type="password" id="sec-password" class="text-input" placeholder="Enter strong password" autocomplete="new-password">
+          <button type="button" id="sec-toggle-eye" class="mini-btn" aria-label="Show or hide password" title="Show/hide password">
+            <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="sec-lock-only-opts" class="stack-gap">
+        <div class="field-stack">
+          <label class="field-label" for="sec-password-confirm">Confirm password</label>
+          <input type="password" id="sec-password-confirm" class="text-input" placeholder="Re-enter password" autocomplete="new-password">
+        </div>
+
+        <div class="strength-box">
+          <div class="strength-head">
+            <span>Password strength</span>
+            <strong id="sec-strength-label">Enter password</strong>
+          </div>
+          <div class="strength-bars" id="sec-strength-bars" data-level="0">
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <small id="sec-strength-hint" class="panel-note">Use 12+ chars with uppercase, numbers, and symbols.</small>
+        </div>
+
+        <div class="field-stack">
+          <span class="field-label">Encryption mode</span>
+          <div class="radio-cards" role="radiogroup" aria-label="Encryption mode">
+            <label class="radio-card active" data-lock-card="auto">
+              <input type="radio" name="sec-lock-method" value="auto" checked>
+              <span class="radio-card-dot" aria-hidden="true"></span>
+              <span class="radio-card-body">
+                <strong>Smart Lock</strong>
+                <small>Native PDF / Office encryption, .lfsenc Vault for other files</small>
+              </span>
+            </label>
+            <label class="radio-card" data-lock-card="vault">
+              <input type="radio" name="sec-lock-method" value="vault">
+              <span class="radio-card-dot" aria-hidden="true"></span>
+              <span class="radio-card-body">
+                <strong>Maximum Vault</strong>
+                <small>.lfsenc AES-256-GCM encryption for all files</small>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div id="sec-pdf-perms" class="sub-box">
+          <div class="field-label">PDF viewer permissions</div>
+          <label class="switch-row">
+            <span>Allow printing</span>
+            <input type="checkbox" id="sec-allow-print" checked>
+          </label>
+          <label class="switch-row">
+            <span>Allow copying text &amp; images</span>
+            <input type="checkbox" id="sec-allow-copy" checked>
+          </label>
+          <label class="switch-row">
+            <span>Allow editing / annotations</span>
+            <input type="checkbox" id="sec-allow-modify">
+          </label>
+        </div>
+      </div>
+
+      <div class="sub-box">
+        <p class="panel-note">Passwords stay strictly in memory for this run and are never saved. If lost, AES-256 locked files cannot be recovered.</p>
+      </div>
+    </div>
+  </template>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 

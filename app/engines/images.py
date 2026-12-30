@@ -232,6 +232,30 @@ def _binary_search_lossy(
     return best_data, best_q, True
 
 
+def _compress_lossy_to_target(
+    img: Image.Image,
+    pil_format: str,
+    target_bytes: int,
+    min_quality: int,
+) -> tuple[bytes, int, float, bool]:
+    """Binary-search quality and progressively downscale to hit target_bytes."""
+    best_data, best_q, hit = _binary_search_lossy(img, pil_format, target_bytes, min_quality)
+    best_scale = 1.0
+    if hit:
+        return best_data, best_q, best_scale, True
+    for scale in (0.9, 0.78, 0.65, 0.52, 0.4, 0.3, 0.22, 0.16, 0.12):
+        scaled = _scale_image(img, scale)
+        floor_q = min_quality if scale >= 0.3 else min(min_quality, 14)
+        cand_data, cand_q, cand_hit = _binary_search_lossy(
+            scaled, pil_format, target_bytes, floor_q, max_quality=92
+        )
+        if len(cand_data) < len(best_data):
+            best_data, best_q, best_scale = cand_data, cand_q, scale
+        if cand_hit:
+            return best_data, best_q, best_scale, True
+    return best_data, best_q, best_scale, False
+
+
 def compress_image(
     src: Path,
     dst: Path,
@@ -302,18 +326,9 @@ def compress_image(
 
         # Target-bytes auto-tuner
         if pil_format in {"JPEG", "WEBP"}:
-            best_data, best_q, hit = _binary_search_lossy(img, pil_format, target_bytes, min_quality)
-            best_scale = 1.0
-            if not hit:
-                for scale in (0.9, 0.78, 0.65, 0.52, 0.4, 0.3):
-                    scaled = _scale_image(img, scale)
-                    cand_data, cand_q, cand_hit = _binary_search_lossy(
-                        scaled, pil_format, target_bytes, min_quality, max_quality=92
-                    )
-                    best_data, best_q, best_scale = cand_data, cand_q, scale
-                    if cand_hit:
-                        hit = True
-                        break
+            best_data, best_q, best_scale, hit = _compress_lossy_to_target(
+                img, pil_format, target_bytes, min_quality
+            )
             warning = None if hit else f"Reached readability floor (quality={best_q}, scale={int(best_scale*100)}%)."
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(best_data)
@@ -334,7 +349,7 @@ def compress_image(
         hit = len(best_data) <= target_bytes
 
         if not hit and not allow_image_format_fallback:
-            for scale in (0.85, 0.7, 0.55, 0.4, 0.3):
+            for scale in (0.85, 0.7, 0.55, 0.4, 0.3, 0.22, 0.15):
                 scaled = _scale_image(img, scale)
                 cand = _encode_bytes(scaled, pil_format, palette_quantize=(pil_format == "PNG"))
                 if len(cand) < len(best_data):
@@ -346,18 +361,9 @@ def compress_image(
 
         if not hit and allow_image_format_fallback:
             fallback_ext, fallback_pil = ("webp", "WEBP")
-            best_data, best_q, hit = _binary_search_lossy(img, fallback_pil, target_bytes, min_quality)
-            best_scale = 1.0
-            if not hit:
-                for scale in (0.9, 0.78, 0.65, 0.52, 0.4, 0.3):
-                    scaled = _scale_image(img, scale)
-                    cand_data, cand_q, cand_hit = _binary_search_lossy(
-                        scaled, fallback_pil, target_bytes, min_quality, max_quality=92
-                    )
-                    best_data, best_q, best_scale = cand_data, cand_q, scale
-                    if cand_hit:
-                        hit = True
-                        break
+            best_data, best_q, best_scale, hit = _compress_lossy_to_target(
+                img, fallback_pil, target_bytes, min_quality
+            )
             out_dst = dst.with_suffix(f".{fallback_ext}")
             out_dst.parent.mkdir(parents=True, exist_ok=True)
             out_dst.write_bytes(best_data)
