@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090d16" id="meta-theme-color">
+  <title>Local File Studio — Offline Converter &amp; Target-MB Compressor</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icons/app-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" fill="none">
+            <rect x="2" y="2" width="32" height="32" rx="9" fill="url(#brandGrad)"/>
+            <rect x="9" y="8" width="14" height="18" rx="3" fill="#fff" fill-opacity="0.28"/>
+            <rect x="13" y="11" width="14" height="18" rx="3" fill="#fff"/>
+            <path d="M16.5 16.5h7M16.5 20.5h7M16.5 24.5h4.5" stroke="#4f46e5" stroke-width="2" stroke-linecap="round"/>
+            <defs>
+              <linearGradient id="brandGrad" x1="2" y1="2" x2="34" y2="34" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#6366f1"/>
+                <stop offset="1" stop-color="#10b981"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <h1>Local File Studio</h1>
+          <span class="brand-sub">Offline Converter · Target-MB Tuner · ZIP Lab</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="privacy-badge" class="privacy-pill" aria-haspopup="dialog" aria-expanded="false">
+          <span class="status-dot" aria-hidden="true"></span>
+          <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+          <span id="privacy-badge-text">100% Local · Zero Upload</span>
+        </button>
+
+        <button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle Light and Dark mode" title="Toggle theme">
+          <svg id="theme-icon-sun" class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+          <svg id="theme-icon-moon" class="icon-sm hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <nav class="mode-tabs" role="tablist" aria-label="Studio workspace modes">
+      <button type="button" class="mode-tab active" data-mode="convert" role="tab" aria-selected="true">
+        <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4"/>
+        </svg>
+        <span>Convert</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="compress" role="tab" aria-selected="false">
+        <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/>
+        </svg>
+        <span>Compress &amp; Target MB</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="archive" role="tab" aria-selected="false">
+        <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 8v13H3V8M1 3h22v5H1zM10 12h4"/>
+        </svg>
+        <span>Zip / Unzip</span>
+      </button>
+      <button type="button" class="mode-tab" data-mode="pdf_tools" role="tab" aria-selected="false">
+        <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <path d="M14 2v6h6M9 15h6"/>
+        </svg>
+        <span>Merge / Split PDF</span>
+      </button>
+    </nav>
+
+    <div class="workspace-grid">
+      <!-- Left: Dropzone + Unified Batch Queue + Job Results -->
+      <section class="stage-column">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop files here or tap to browse">
+          <input id="file-input" type="file" multiple class="sr-only">
+          <div class="dropzone-art" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none">
+              <rect x="10" y="14" width="32" height="40" rx="6" class="art-back"/>
+              <rect x="22" y="10" width="32" height="40" rx="6" class="art-front"/>
+              <path d="M38 35V22m0 0l-5 5m5-5l5 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="dropzone-text">
+            <h2>Drop files here or <span class="accent-link">browse device</span></h2>
+            <p>Runs completely offline on your machine. Nothing ever leaves this device.</p>
+          </div>
+          <div class="format-chips" aria-hidden="true">
+            <span>PPTX</span><span>DOCX</span><span>XLSX</span><span>PDF</span><span>JPG</span><span>PNG</span><span>WebP</span><span>MD</span><span>ZIP</span>
+          </div>
+        </div>
+
+        <div class="queue-header">
+          <div class="queue-title-wrap">
+            <h3>Batch Queue</h3>
+            <span id="queue-count-badge" class="count-pill">0 files</span>
+            <span id="queue-bytes-badge" class="mono-muted"></span>
+          </div>
+          <div class="queue-header-actions">
+            <button type="button" id="add-more-btn" class="ghost-btn hidden">+ Add Files</button>
+            <button type="button" id="clear-queue-btn" class="ghost-btn hidden">Clear</button>
+          </div>
+        </div>
+
+        <div id="empty-queue-hint" class="empty-state">
+          <p>Queue is empty. Add photos, PowerPoint slides, Word docs, PDFs, or ZIP archives to preview target sizes and convert offline.</p>
+        </div>
+
+        <div id="queue-list" class="queue-list" aria-live="polite"></div>
+
+        <section id="results-section" class="results-section hidden">
+          <div class="queue-header">
+            <div class="queue-title-wrap">
+              <h3>Completed Outputs</h3>
+              <span id="job-summary-pill" class="savings-pill"></span>
+            </div>
+            <div class="queue-header-actions">
+              <a id="download-all-link" class="primary-btn-sm hidden" download>
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+                </svg>
+                <span>Download All (.zip)</span>
+              </a>
+            </div>
+          </div>
+          <div id="results-list" class="queue-list"></div>
+        </section>
+      </section>
+
+      <!-- Right: Studio Controls Panel -->
+      <aside class="controls-column">
+        <div class="panel-card">
+          <!-- Mode: Convert -->
+          <div id="panel-convert" class="mode-panel">
+            <div class="panel-head">
+              <h3>Target Format</h3>
+              <span class="panel-note" id="convert-compat-note">Pick format for queued files</span>
+            </div>
+
+            <div class="target-grid" id="convert-format-grid">
+              <button type="button" class="target-chip active" data-fmt="pdf">PDF</button>
+              <button type="button" class="target-chip" data-fmt="jpg">JPG</button>
+              <button type="button" class="target-chip" data-fmt="png">PNG</button>
+              <button type="button" class="target-chip" data-fmt="webp">WebP</button>
+              <button type="button" class="target-chip" data-fmt="docx">DOCX</button>
+              <button type="button" class="target-chip" data-fmt="txt">TXT</button>
+              <button type="button" class="target-chip" data-fmt="md">MD</button>
+              <button type="button" class="target-chip" data-fmt="html">HTML</button>
+              <button type="button" class="target-chip" data-fmt="xlsx">XLSX</button>
+              <button type="button" class="target-chip" data-fmt="csv">CSV</button>
+            </div>
+
+            <div id="image-pdf-options" class="sub-box">
+              <label class="switch-row">
+                <span>Combine multiple images into one PDF</span>
+                <input type="checkbox" id="combine-images-pdf" checked>
+              </label>
+              <div class="inline-row">
+                <label for="pdf-page-size">Page layout</label>
+                <select id="pdf-page-size" class="select-input">
+                  <option value="fit">Fit to Image</option>
+                  <option value="a4">A4 Portrait</option>
+                  <option value="letter">US Letter</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="onepass-compress-box" class="sub-box">
+              <label class="switch-row">
+                <span>Also shrink output PDF (Target MB)</span>
+                <input type="checkbox" id="convert-also-compress">
+              </label>
+              <div id="convert-compress-controls" class="nested-controls hidden"></div>
+            </div>
+          </div>
+
+          <!-- Mode: Compress & Target MB -->
+          <div id="panel-compress" class="mode-panel hidden">
+            <div class="panel-head">
+              <h3>Smart Compression</h3>
+              <span class="panel-note">Auto-tunes quality &amp; resolution</span>
+            </div>
+
+            <div id="compress-shared-controls" class="stack-gap">
+              <div class="segmented" role="group" aria-label="Compression strategy">
+                <button type="button" class="seg-btn active" data-comp-kind="target">Target Size (MB)</button>
+                <button type="button" class="seg-btn" data-comp-kind="preset">Quality Preset</button>
+              </div>
+
+              <div id="compress-target-wrap" class="stack-gap">
+                <div class="target-input-row">
+                  <div class="number-input-group">
+                    <input type="number" id="target-size-input" min="0.05" step="0.5" value="10" aria-label="Target file size">
+                    <div class="unit-switch">
+                      <button type="button" class="unit-btn active" data-unit="mb">MB</button>
+                      <button type="button" class="unit-btn" data-unit="kb">KB</button>
+                    </div>
+                  </div>
+                </div>
+
+                <input type="range" id="target-size-slider" class="range-slider" min="1" max="100" value="20" aria-label="Target size slider">
+
+                <div class="quick-chips" id="quick-size-chips">
+                  <button type="button" class="chip-sm" data-bytes="512000">500 KB</button>
+                  <button type="button" class="chip-sm" data-bytes="1048576">1 MB</button>
+                  <button type="button" class="chip-sm" data-bytes="2097152">2 MB</button>
+                  <button type="button" class="chip-sm" data-bytes="5242880">5 MB</button>
+                  <button type="button" class="chip-sm active" data-bytes="10485760">10 MB</button>
+                  <button type="button" class="chip-sm" data-bytes="26214400">25 MB</button>
+                </div>
+
+                <div class="sub-box" id="scope-toggle-box">
+                  <div class="field-label">Multi-file target applies to</div>
+                  <div class="segmented" role="group" aria-label="Target scope">
+                    <button type="button" class="seg-btn active" data-scope="each_file">Each file</button>
+                    <button type="button" class="seg-btn" data-scope="total_batch">Total batch (ZIP)</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="compress-preset-wrap" class="stack-gap hidden">
+                <div class="preset-cards">
+                  <button type="button" class="preset-card" data-preset="light">
+                    <strong>Light</strong>
+                    <span>Near-lossless (~88%)</span>
+                  </button>
+                  <button type="button" class="preset-card active" data-preset="medium">
+                    <strong>Medium</strong>
+                    <span>Balanced savings (~72%)</span>
+                  </button>
+                  <button type="button" class="preset-card" data-preset="high">
+                    <strong>High</strong>
+                    <span>Maximum reduction</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="sub-box">
+                <label class="switch-row">
+                  <div>
+                    <div>Preserve crisp PDF text</div>
+                    <small>Uncheck to allow page rasterization down to 72 DPI</small>
+                  </div>
+                  <input type="checkbox" id="preserve-crisp-text" checked>
+                </label>
+                <label class="switch-row" id="png-fallback-row">
+                  <div>
+                    <div>Allow PNG → WebP conversion</div>
+                    <small>Helps hit tight MB targets on photo PNGs</small>
+                  </div>
+                  <input type="checkbox" id="allow-png-fallback" checked>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode: Zip / Unzip -->
+          <div id="panel-archive" class="mode-panel hidden">
+            <div class="panel-head">
+              <h3>Archive Tools</h3>
+              <span class="panel-note">Zip-Slip &amp; zip-bomb hardened</span>
+            </div>
+
+            <div class="segmented" role="group" aria-label="Archive operation">
+              <button type="button" class="seg-btn active" data-archive-op="zip">Create ZIP</button>
+              <button type="button" class="seg-btn" data-archive-op="unzip">Unzip &amp; Inspect</button>
+            </div>
+
+            <div id="zip-create-opts" class="stack-gap">
+              <div class="field-stack">
+                <label class="field-label" for="archive-name-input">Archive filename</label>
+                <input type="text" id="archive-name-input" class="text-input" value="bundle.zip" placeholder="bundle.zip">
+              </div>
+              <div class="field-stack">
+                <label class="field-label" for="zip-compression-select">Compression method</label>
+                <select id="zip-compression-select" class="select-input">
+                  <option value="deflate">Standard Deflate (Universal)</option>
+                  <option value="lzma">Maximum LZMA (Smallest)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="zip-extract-opts" class="sub-box hidden">
+              <p class="panel-note">Drop one or more <code>.zip</code> archives to inspect their contents and extract every file safely.</p>
+            </div>
+          </div>
+
+          <!-- Mode: Merge / Split PDF -->
+          <div id="panel-pdf_tools" class="mode-panel hidden">
+            <div class="panel-head">
+              <h3>PDF Organizer</h3>
+              <span class="panel-note">Reorder, merge, or split pages</span>
+            </div>
+
+            <div class="segmented" role="group" aria-label="PDF tool">
+              <button type="button" class="seg-btn active" data-pdf-op="merge_pdf">Merge PDFs</button>
+              <button type="button" class="seg-btn" data-pdf-op="split_pdf">Split PDF</button>
+            </div>
+
+            <div id="pdf-merge-opts" class="stack-gap">
+              <p class="panel-note">Use ↑ / ↓ arrows on queued PDF cards to arrange merge order.</p>
+              <div class="sub-box">
+                <label class="switch-row">
+                  <span>Also compress merged PDF (Target MB)</span>
+                  <input type="checkbox" id="merge-also-compress">
+                </label>
+                <div id="merge-compress-controls" class="nested-controls hidden"></div>
+              </div>
+            </div>
+
+            <div id="pdf-split-opts" class="stack-gap hidden">
+              <div class="segmented" role="group" aria-label="Split mode">
+                <button type="button" class="seg-btn active" data-split-mode="burst">Every Page</button>
+                <button type="button" class="seg-btn" data-split-mode="ranges">Page Ranges</button>
+              </div>
+              <div id="split-ranges-wrap" class="field-stack hidden">
+                <label class="field-label" for="split-ranges-input">Page ranges (e.g. 1-3, 5, 7-9)</label>
+                <input type="text" id="split-ranges-input" class="text-input" placeholder="1-3, 5, 7-9">
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Estimator Summary Box -->
+          <div id="estimate-banner" class="estimate-banner hidden">
+            <div class="estimate-banner-top">
+              <span class="estimate-label">Live Preview</span>
+              <span id="estimate-feasibility-pill" class="feas-pill">Calculating…</span>
+            </div>
+            <div class="estimate-numbers">
+              <span id="estimate-orig-total" class="mono-num">—</span>
+              <span aria-hidden="true">→</span>
+              <strong id="estimate-range-total" class="mono-num">—</strong>
+            </div>
+            <p id="estimate-summary-hint" class="estimate-hint"></p>
+          </div>
+
+          <!-- Desktop Run Action -->
+          <div class="panel-footer">
+            <button type="button" id="run-batch-btn" class="primary-btn" disabled>
+              <span id="run-batch-label">Add files to start</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <!-- Mobile Sticky Bottom Action Bar -->
+  <div class="mobile-action-bar">
+    <div class="mobile-bar-meta">
+      <strong id="mobile-bar-status">0 files staged</strong>
+      <span id="mobile-bar-est">100% offline engine</span>
+    </div>
+    <button type="button" id="mobile-run-btn" class="primary-btn-sm" disabled>Run</button>
+  </div>
+
+  <!-- Local Privacy & Storage Inspector Modal -->
+  <div id="privacy-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="privacy-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="privacy-modal-title">Local Privacy &amp; Storage</h3>
+        <button type="button" id="privacy-modal-close" class="icon-btn" aria-label="Close modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="info-row"><span>Execution Mode</span><strong class="text-emerald">100% Offline (Zero Uploads)</strong></div>
+        <div class="info-row"><span>Local Engine</span><strong id="modal-bind-host" class="mono-num">127.0.0.1:8000</strong></div>
+        <div class="info-row"><span>PDF Rasterizer</span><strong id="modal-raster-backend" class="mono-num">—</strong></div>
+        <div class="info-row"><span>Temp Workspace</span><strong id="modal-disk-usage" class="mono-num">0 B</strong></div>
+        <p class="modal-note">Files are processed strictly on this device and auto-purged after 30 minutes of inactivity.</p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="cleanup-storage-btn" class="ghost-btn-danger">Clear Temp Storage</button>
+        <button type="button" id="privacy-modal-done" class="primary-btn-sm">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
