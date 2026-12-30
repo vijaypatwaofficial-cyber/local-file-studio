@@ -77,10 +77,18 @@ class StorageManager:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.root = settings.workspace_tmp
+        self.root = settings.workspace_tmp.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._batches: dict[str, StagedBatch] = {}
+        self._active_staging_batches: set[str] = set()
+
+    @staticmethod
+    def validate_id(raw_id: str, label: str = "id") -> str:
+        """Reject empty, oversized, or path-traversing batch/job identifiers."""
+        if not raw_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw_id):
+            raise ValueError(f"Invalid {label}: {raw_id!r}")
+        return raw_id
 
     @staticmethod
     def sanitize_filename(raw_name: str) -> str:
@@ -91,11 +99,18 @@ class StorageManager:
         base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base).strip(" .")
         return base or "file"
 
+    def _safe_subdir(self, prefix: str, raw_id: str, label: str) -> Path:
+        clean_id = self.validate_id(raw_id, label=label)
+        target = (self.root / f"{prefix}{clean_id}").resolve()
+        if not target.is_relative_to(self.root):
+            raise ValueError(f"Invalid {label}: escapes workspace")
+        return target
+
     def batch_dir(self, batch_id: str) -> Path:
-        return self.root / f"stage_{batch_id}"
+        return self._safe_subdir("stage_", batch_id, "batch_id")
 
     def job_dir(self, job_id: str) -> Path:
-        return self.root / f"job_{job_id}"
+        return self._safe_subdir("job_", job_id, "job_id")
 
     def _inspect_staged_file(self, file_id: str, filename: str, path: Path) -> StageFileInfo:
         ext = path.suffix.lower().lstrip(".")
@@ -161,40 +176,43 @@ class StorageManager:
             raise ValueError("No files supplied to stage")
 
         with self._lock:
-            bid = batch_id or uuid.uuid4().hex[:12]
+            bid = self.validate_id(batch_id, "batch_id") if batch_id is not None else uuid.uuid4().hex[:12]
             batch = self._batches.get(bid)
             if batch is None:
                 sdir = self.batch_dir(bid)
                 sdir.mkdir(parents=True, exist_ok=True)
                 batch = StagedBatch(batch_id=bid, root_dir=sdir, created_at=time.time())
                 self._batches[bid] = batch
+            self._active_staging_batches.add(bid)
 
-            existing_names = {r.info.filename for r in batch.files}
+        try:
+            new_records: list[StagedFileRecord] = []
+            for raw_name, content in files:
+                if len(content) > self.settings.max_upload_file_bytes:
+                    raise ValueError(f"File '{raw_name}' exceeds max configured file limit.")
+                safe_name = self.sanitize_filename(raw_name)
+                stem = Path(safe_name).stem
+                suffix = Path(safe_name).suffix
+                fid = uuid.uuid4().hex[:10]
+                with self._lock:
+                    existing_names = {r.info.filename for r in batch.files} | {r.info.filename for r in new_records}
+                    candidate = safe_name
+                    idx = 1
+                    while candidate in existing_names:
+                        candidate = f"{stem}_{idx}{suffix}"
+                        idx += 1
+                disk_path = batch.root_dir / f"{fid}_{candidate}"
+                disk_path.write_bytes(content)
+                info = self._inspect_staged_file(fid, candidate, disk_path)
+                new_records.append(StagedFileRecord(info=info, path=disk_path))
 
-        new_records: list[StagedFileRecord] = []
-        for raw_name, content in files:
-            if len(content) > self.settings.max_upload_file_bytes:
-                raise ValueError(f"File '{raw_name}' exceeds max configured file limit.")
-            safe_name = self.sanitize_filename(raw_name)
-            stem = Path(safe_name).stem
-            suffix = Path(safe_name).suffix
-            candidate = safe_name
-            idx = 1
-            while candidate in existing_names:
-                candidate = f"{stem}_{idx}{suffix}"
-                idx += 1
-            existing_names.add(candidate)
-
-            fid = uuid.uuid4().hex[:10]
-            disk_path = batch.root_dir / f"{fid}_{candidate}"
-            disk_path.write_bytes(content)
-            info = self._inspect_staged_file(fid, candidate, disk_path)
-            new_records.append(StagedFileRecord(info=info, path=disk_path))
-
-        with self._lock:
-            batch.files.extend(new_records)
-            batch.created_at = time.time()
-            return batch
+            with self._lock:
+                batch.files.extend(new_records)
+                batch.created_at = time.time()
+                return batch
+        finally:
+            with self._lock:
+                self._active_staging_batches.discard(bid)
 
     def stage_existing_file(
         self,
@@ -208,28 +226,49 @@ class StorageManager:
         return self.stage_files([(filename, src_path.read_bytes())], batch_id=batch_id)
 
     def get_batch(self, batch_id: str) -> StagedBatch:
+        clean_id = self.validate_id(batch_id, "batch_id")
         with self._lock:
-            batch = self._batches.get(batch_id)
+            batch = self._batches.get(clean_id)
             if batch is None or not batch.root_dir.exists():
-                raise KeyError(f"Unknown or expired staging batch: {batch_id}")
+                raise KeyError(f"Unknown or expired staging batch: {clean_id}")
             return batch
 
     def resolve_batch_files(self, batch_id: str, file_ids: list[str] | None = None) -> list[StagedFileRecord]:
-        batch = self.get_batch(batch_id)
-        if not file_ids:
-            return list(batch.files)
-        by_id = {r.info.file_id: r for r in batch.files}
-        selected: list[StagedFileRecord] = []
-        for fid in file_ids:
-            if fid not in by_id:
-                raise KeyError(f"File '{fid}' not found in batch '{batch_id}'")
-            selected.append(by_id[fid])
-        return selected
+        clean_id = self.validate_id(batch_id, "batch_id")
+        with self._lock:
+            batch = self._batches.get(clean_id)
+            if batch is None or not batch.root_dir.exists():
+                raise KeyError(f"Unknown or expired staging batch: {clean_id}")
+            if not file_ids:
+                return list(batch.files)
+            by_id = {r.info.file_id: r for r in batch.files}
+            selected: list[StagedFileRecord] = []
+            for fid in file_ids:
+                if fid not in by_id:
+                    raise KeyError(f"File '{fid}' not found in batch '{clean_id}'")
+                selected.append(by_id[fid])
+            return selected
+
+    def delete_staged_file(self, batch_id: str, file_id: str) -> bool:
+        clean_bid = self.validate_id(batch_id, "batch_id")
+        clean_fid = self.validate_id(file_id, "file_id")
+        with self._lock:
+            batch = self._batches.get(clean_bid)
+            if batch is None:
+                raise KeyError(f"Unknown or expired staging batch: {clean_bid}")
+            target = next((r for r in batch.files if r.info.file_id == clean_fid), None)
+            if target is None:
+                raise KeyError(f"File '{clean_fid}' not found in batch '{clean_bid}'")
+            batch.files = [r for r in batch.files if r.info.file_id != clean_fid]
+            disk_path = target.path
+        disk_path.unlink(missing_ok=True)
+        return True
 
     def delete_batch(self, batch_id: str) -> bool:
+        clean_id = self.validate_id(batch_id, "batch_id")
         with self._lock:
-            batch = self._batches.pop(batch_id, None)
-        sdir = batch.root_dir if batch else self.batch_dir(batch_id)
+            batch = self._batches.pop(clean_id, None)
+        sdir = batch.root_dir if batch else self.batch_dir(clean_id)
         if sdir.exists():
             shutil.rmtree(sdir, ignore_errors=True)
             return True
@@ -244,7 +283,8 @@ class StorageManager:
         """Remove expired staging and job directories while never touching active runs."""
         now = time.time()
         active_jobs = active_job_ids or set()
-        active_batches = active_batch_ids or set()
+        with self._lock:
+            active_batches = set(active_batch_ids or set()) | set(self._active_staging_batches)
         removed = 0
 
         if not self.root.exists():

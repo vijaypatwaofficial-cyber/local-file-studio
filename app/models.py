@@ -94,6 +94,7 @@ class EstimateRequest(BaseModel):
     scope: TargetScope = TargetScope.EACH_FILE
     preserve_crisp_text: bool = True
     convert_to_pdf: bool = False
+    combined_pdf: bool = False
     allow_image_format_fallback: bool = False
 
 

@@ -153,3 +153,63 @@ def test_corrupt_upload_surfaces_per_item_error_without_500(tmp_path):
         done = _poll_job(client, job.json()["job_id"])
         assert done["status"] == "failed"
         assert done["items"][0]["error"] is not None
+
+
+def test_api_rejects_traversal_batch_id_supports_file_delete_and_combined_pdf_estimate(tmp_path):
+    from fpdf import FPDF
+    from app.engines.fonts import configure_fpdf_fonts
+
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app) as client:
+        bad = client.post(
+            "/api/stage",
+            data={"batch_id": "../evil"},
+            files=[("files", ("a.txt", b"hi", "text/plain"))],
+        )
+        assert bad.status_code == 400
+
+        # File deletion prevents resurrection on subsequent stage
+        s1 = client.post("/api/stage", files=[("files", ("one.txt", b"1", "text/plain")), ("files", ("two.txt", b"2", "text/plain"))])
+        assert s1.status_code == 200
+        bid = s1.json()["batch_id"]
+        fid1 = s1.json()["files"][0]["file_id"]
+        d_resp = client.delete(f"/api/stage/{bid}/files/{fid1}")
+        assert d_resp.status_code == 200
+
+        s2 = client.post("/api/stage", data={"batch_id": bid}, files=[("files", ("three.txt", b"3", "text/plain"))])
+        assert s2.status_code == 200
+        names = [f["filename"] for f in s2.json()["files"]]
+        assert names == ["two.txt", "three.txt"]
+
+        # Combined PDF estimate checks sum against target rather than per-file
+        pdf_bytes = []
+        for idx in range(2):
+            pdf = FPDF()
+            fam = configure_fpdf_fonts(pdf, "Combined test")
+            pdf.add_page()
+            pdf.set_font(fam, size=12)
+            pdf.multi_cell(0, 8, f"Combined PDF content {idx}\n" * 40)
+            p = tmp_path / f"m{idx}.pdf"
+            pdf.output(str(p))
+            pdf_bytes.append(p.read_bytes())
+
+        ms = client.post(
+            "/api/stage",
+            files=[
+                ("files", ("m0.pdf", pdf_bytes[0], "application/pdf")),
+                ("files", ("m1.pdf", pdf_bytes[1], "application/pdf")),
+            ],
+        )
+        mbid = ms.json()["batch_id"]
+        combined_orig = sum(len(b) for b in pdf_bytes)
+        est = client.post(
+            "/api/estimate",
+            json={
+                "batch_id": mbid,
+                "target_bytes": max(5000, int(combined_orig * 0.75)),
+                "scope": "each_file",
+                "combined_pdf": True,
+            },
+        )
+        assert est.status_code == 200
+        assert est.json()["overall_feasibility"] != "already_under_target"

@@ -161,6 +161,10 @@ def safe_extract_zip(
                             raise ArchiveSecurityError(
                                 f"Streamed extraction exceeded byte limit ({max_total_bytes} bytes)."
                             )
+                        if streamed_total > 64 * 1024 and (streamed_total / archive_bytes) > max_ratio:
+                            raise ArchiveSecurityError(
+                                f"Streamed archive expansion exceeded ratio limit ({max_ratio}:1)."
+                            )
                         out_stream.write(chunk)
                 extracted_paths.append(target)
         except Exception:

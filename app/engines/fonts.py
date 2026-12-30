@@ -25,8 +25,15 @@ OS_FONT_DIRS = (
 
 PREFERRED_MULTILINGUAL_PATTERNS = (
     "nirmala",
+    "mangal",
+    "lohit",
     "notosans",
     "noto",
+    "yugoth",
+    "msyh",
+    "simsun",
+    "meiryo",
+    "malgun",
     "segoeui",
     "arialuni",
     "droidsansfallback",
@@ -72,7 +79,7 @@ def _discover_os_fonts() -> tuple[Path, ...]:
         return (len(PREFERRED_MULTILINGUAL_PATTERNS), lower)
 
     found.sort(key=_priority)
-    return tuple(found[:120])
+    return tuple(found)
 
 
 def _missing_codepoints(text: str, cmap: frozenset[int]) -> set[int]:
@@ -97,8 +104,7 @@ def resolve_font_for_text(text: str = "", bold: bool = False) -> Path:
     best_path: Path | None = None
     best_hits = 0
     for candidate in _discover_os_fonts():
-        # fpdf2 handles .ttf reliably; skip .ttc unless needed, check .ttf first
-        if candidate.suffix.lower() != ".ttf":
+        if candidate.suffix.lower() not in {".ttf", ".ttc"}:
             continue
         cmap = _load_cmap(str(candidate))
         hits = sum(1 for cp in missing if cp in cmap)
@@ -112,7 +118,7 @@ def resolve_font_for_text(text: str = "", bold: bool = False) -> Path:
 
 
 def _find_fallback_fonts(text: str) -> list[Path]:
-    """Find additional local TTFs covering characters absent from DejaVu Sans."""
+    """Find additional local TTF/TTC fonts covering characters absent from DejaVu Sans."""
     primary_cmap = _load_cmap(str(BUNDLED_REGULAR))
     remaining = _missing_codepoints(text, primary_cmap)
     if not remaining:
@@ -120,25 +126,29 @@ def _find_fallback_fonts(text: str) -> list[Path]:
 
     fallbacks: list[Path] = []
     for candidate in _discover_os_fonts():
-        if candidate.suffix.lower() != ".ttf":
+        if candidate.suffix.lower() not in {".ttf", ".ttc"}:
             continue
         cmap = _load_cmap(str(candidate))
         covered = {cp for cp in remaining if cp in cmap}
         if covered:
             fallbacks.append(candidate)
             remaining -= covered
-            if not remaining or len(fallbacks) >= 2:
+            if not remaining or len(fallbacks) >= 3:
                 break
     return fallbacks
 
 
-def _register_family(pdf: FPDF, family: str, regular: Path, bold: Path | None = None, italic: Path | None = None) -> None:
+def _register_family(pdf: FPDF, family: str, regular: Path, bold: Path | None = None, italic: Path | None = None) -> bool:
     existing = getattr(pdf, "fonts", {})
     if family.lower() in existing:
-        return
-    pdf.add_font(family, "", str(regular))
-    pdf.add_font(family, "B", str(bold if bold and bold.exists() else regular))
-    pdf.add_font(family, "I", str(italic if italic and italic.exists() else regular))
+        return True
+    try:
+        pdf.add_font(family, "", str(regular))
+        pdf.add_font(family, "B", str(bold if bold and bold.exists() else regular))
+        pdf.add_font(family, "I", str(italic if italic and italic.exists() else regular))
+        return True
+    except Exception:
+        return False
 
 
 def configure_fpdf_fonts(pdf: FPDF, sample_text: str = "") -> str:
@@ -151,8 +161,8 @@ def configure_fpdf_fonts(pdf: FPDF, sample_text: str = "") -> str:
         fallback_families: list[str] = []
         for idx, fb_path in enumerate(fallback_paths):
             fb_name = f"StudioFallback{idx}"
-            _register_family(pdf, fb_name, fb_path)
-            fallback_families.append(fb_name)
+            if _register_family(pdf, fb_name, fb_path):
+                fallback_families.append(fb_name)
         if fallback_families and hasattr(pdf, "set_fallback_fonts"):
             pdf.set_fallback_fonts(fallback_families)
 

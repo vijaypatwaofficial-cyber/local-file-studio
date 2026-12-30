@@ -480,11 +480,14 @@ def _html_to_pdf(html_text: str, dst: Path) -> Path:
     family = configure_fpdf_fonts(pdf, plain + " •")
     pdf.add_page()
 
-    for elem in body.find_all(["h1", "h2", "h3", "h4", "p", "li", "pre", "blockquote", "table"], recursive=True):
+    block_tags = ["h1", "h2", "h3", "h4", "p", "li", "pre", "blockquote", "table", "div", "section", "article"]
+    for elem in body.find_all(block_tags, recursive=True):
         # Skip elements nested inside tables or other blocks already handled
         if elem.name != "table" and elem.find_parent("table") is not None:
             continue
         if elem.name == "p" and elem.find_parent(["li", "blockquote"]) is not None:
+            continue
+        if elem.name in {"div", "section", "article"} and elem.find(["h1", "h2", "h3", "h4", "p", "li", "pre", "blockquote", "table", "div", "section", "article"]) is not None:
             continue
 
         if elem.name == "table":
@@ -653,6 +656,8 @@ def _html_or_md_to_docx(html_text: str, dst: Path) -> Path:
 def convert_document(src: Path, out_dir: Path, target_format: str) -> tuple[list[Path], list[str]]:
     """Convert any supported document/spreadsheet/presentation to target_format."""
     src_ext = src.suffix.lower().lstrip(".")
+    if src_ext == "htm":
+        src_ext = "html"
     tgt = target_format.strip().lower().lstrip(".")
     out_dir.mkdir(parents=True, exist_ok=True)
     warnings: list[str] = []

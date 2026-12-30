@@ -186,3 +186,16 @@ def test_corrupt_office_file_raises_value_error(tmp_path):
     fake.write_text("not a docx", encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid or corrupted"):
         docx_to_pdf(fake, tmp_path / "out.pdf")
+
+
+def test_htm_extension_and_div_section_html_render_to_pdf(tmp_path):
+    htm = tmp_path / "page.htm"
+    htm.write_text(
+        "<!doctype html><html><body><h1>Header</h1><div>Section One</div><section><article>Visible Paragraph</article></section></body></html>",
+        encoding="utf-8",
+    )
+    out_files, _ = convert_document(htm, tmp_path / "htm_out", "pdf")
+    text = "\n".join(p.extract_text() or "" for p in PdfReader(str(out_files[0])).pages)
+    assert "Header" in text
+    assert "Section One" in text
+    assert "Visible Paragraph" in text

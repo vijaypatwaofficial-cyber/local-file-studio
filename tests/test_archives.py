@@ -82,3 +82,25 @@ def test_invalid_zip_raises_value_error(tmp_path):
     fake.write_text("not a zip", encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid or corrupted ZIP"):
         inspect_zip(fake)
+
+
+def test_spoofed_header_zip_bomb_rejected_during_streaming_ratio_check(tmp_path):
+    import struct
+
+    bomb = tmp_path / "forged.zip"
+    with zipfile.ZipFile(bomb, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("zeros.bin", b"\x00" * 200_000)
+
+    with zipfile.ZipFile(bomb, "r") as zf:
+        real_comp = zf.infolist()[0].compress_size
+
+    raw = bytearray(bomb.read_bytes())
+    # Forge compress_size in ZIP headers to 50_000 so declared ratio (200k/50k = 4) looks safe
+    # while actual archive file on disk is < 500 bytes (real ratio > 400:1)
+    raw = raw.replace(struct.pack("<I", real_comp), struct.pack("<I", 50_000))
+    bomb.write_bytes(bytes(raw))
+
+    out_dir = tmp_path / "out_forged"
+    with pytest.raises(ArchiveSecurityError):
+        safe_extract_zip(bomb, out_dir, max_total_bytes=10_000_000, max_ratio=100)
+    assert not out_dir.exists() or not any(out_dir.rglob("*"))

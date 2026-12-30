@@ -62,11 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=60.0)
                 except asyncio.TimeoutError:
-                    storage.purge_expired(
-                        cfg.job_ttl_seconds,
-                        active_job_ids=jobs.active_job_ids(),
-                        active_batch_ids=jobs.active_batch_ids(),
-                    )
+                    jobs.evict_expired_jobs(cfg.job_ttl_seconds)
 
         task = asyncio.create_task(_sweeper())
         try:
@@ -156,6 +152,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             batch = jobs.promote_output_to_stage(req.job_id, req.file_id, target_batch_id=req.batch_id)
             return batch.to_response()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (KeyError, FileNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -163,11 +161,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def estimate(req: EstimateRequest) -> EstimateResponse:
         try:
             records = storage.resolve_batch_files(req.batch_id, req.file_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
         preset_val = req.preset.value if req.preset else None
-        if req.scope == TargetScope.TOTAL_BATCH:
+        if req.scope == TargetScope.TOTAL_BATCH or req.combined_pdf:
             batch_est = allocate_batch_budgets(
                 [r.path for r in records],
                 total_target_bytes=req.target_bytes,
@@ -175,6 +175,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 preserve_crisp_text=req.preserve_crisp_text,
                 convert_to_pdf=req.convert_to_pdf,
                 allow_image_format_fallback=req.allow_image_format_fallback,
+                combined_pdf=req.combined_pdf,
             )
             items = [
                 EstimateItemResult(
@@ -189,6 +190,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 for rec, est in zip(records, batch_est.items)
             ]
+            overall = batch_est.overall_feasibility
+            summary = batch_est.summary_hint
+            if req.combined_pdf and req.target_bytes is not None:
+                if batch_est.total_estimated_recommended_bytes <= req.target_bytes:
+                    overall = FeasibilityStatus.ACHIEVABLE
+                    summary = "Combined output PDF fits cleanly inside your Target MB."
+                elif batch_est.total_estimated_min_bytes <= req.target_bytes:
+                    overall = FeasibilityStatus.TIGHT_QUALITY_TRADEOFF
+                    summary = "Combined output PDF can reach Target MB via stronger image/stream compression."
+                else:
+                    overall = FeasibilityStatus.BELOW_FLOOR
+                    summary = f"Combined PDF floor is ~{max(1, batch_est.total_estimated_min_bytes // 1024)} KB."
             return EstimateResponse(
                 batch_id=req.batch_id,
                 scope=req.scope,
@@ -196,8 +209,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 total_original_bytes=batch_est.total_original_bytes,
                 total_estimated_min_bytes=batch_est.total_estimated_min_bytes,
                 total_estimated_recommended_bytes=batch_est.total_estimated_recommended_bytes,
-                overall_feasibility=batch_est.overall_feasibility,
-                summary_hint=batch_est.summary_hint,
+                overall_feasibility=overall,
+                summary_hint=summary,
             )
 
         items = []
@@ -266,6 +279,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def get_job_status(job_id: str) -> JobStatusResponse:
         try:
             return jobs.get_job(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -275,6 +290,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             path, filename = jobs.get_output_file(job_id, file_id)
             safe_dl_name = storage.sanitize_filename(filename.replace("/", "_"))
             return FileResponse(path, filename=safe_dl_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (KeyError, FileNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -283,23 +300,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             bundle = jobs.build_batch_zip(job_id)
             return FileResponse(bundle, filename=f"local-file-studio-{job_id}.zip", media_type="application/zip")
-        except (KeyError, ValueError) as exc:
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @application.delete("/api/jobs/{job_id}")
     async def delete_job(job_id: str) -> dict[str, bool]:
-        return {"deleted": jobs.delete_job(job_id)}
+        try:
+            return {"deleted": jobs.delete_job(job_id)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.delete("/api/stage/{batch_id}/files/{file_id}")
+    async def delete_staged_file(batch_id: str, file_id: str) -> dict[str, bool]:
+        try:
+            return {"deleted": storage.delete_staged_file(batch_id, file_id)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @application.delete("/api/stage/{batch_id}")
     async def delete_batch(batch_id: str) -> dict[str, bool]:
-        return {"deleted": storage.delete_batch(batch_id)}
+        try:
+            return {"deleted": storage.delete_batch(batch_id)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @application.post("/api/cleanup", response_model=CleanupResponse)
     async def cleanup_idle() -> CleanupResponse:
-        removed = storage.clear_all_idle(
-            active_job_ids=jobs.active_job_ids(),
-            active_batch_ids=jobs.active_batch_ids(),
-        )
+        removed = jobs.evict_expired_jobs(0)
         return CleanupResponse(removed_entries=removed, disk_usage_bytes=storage.disk_usage_bytes())
 
     return application

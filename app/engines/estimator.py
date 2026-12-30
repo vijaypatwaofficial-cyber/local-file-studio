@@ -152,10 +152,10 @@ def _estimate_pdf(
 
     if img_bytes > 0:
         est_rec = int(non_img_bytes * 0.85 + img_bytes * 0.30)
-        est_min_crisp = int(non_img_bytes * 0.72 + img_bytes * 0.08)
+        est_min_crisp = int(non_img_bytes * 0.85 + img_bytes * 0.08)
     else:
-        est_rec = int(original_bytes * 0.85)
-        est_min_crisp = int(original_bytes * 0.72)
+        est_rec = int(original_bytes * 0.95)
+        est_min_crisp = int(original_bytes * 0.90)
 
     est_min_raster = max(8192, pages * 18_000)
     est_min = est_min_crisp if preserve_crisp_text else min(est_min_crisp, est_min_raster)
@@ -211,7 +211,7 @@ def _estimate_ooxml(
         feas = _classify_feasibility(max(est_rec, original_bytes), est_min, est_rec, target_bytes)
     else:
         est_rec = int(non_media + media_bytes * 0.35) if media_bytes else original_bytes
-        est_min = int(non_media + media_bytes * 0.12) if media_bytes else int(original_bytes * 0.9)
+        est_min = int(non_media + media_bytes * 0.12) if media_bytes else original_bytes
         feas = _classify_feasibility(original_bytes, est_min, est_rec, target_bytes)
         hint = (
             "Already under target MB."
@@ -263,17 +263,17 @@ def estimate_file(
         hint = "Converts text/structured document into a compact Unicode PDF."
     elif ext == ".zip":
         est_rec = original_bytes
-        est_min = int(original_bytes * 0.92)
+        est_min = original_bytes
         feas = _classify_feasibility(original_bytes, est_min, est_rec, target_bytes)
-        hint = "ZIP archive is already deflated; limited further savings."
+        hint = "ZIP archive is already deflated; kept untouched."
     else:
-        est_rec = int(original_bytes * 0.7) if original_bytes > 2048 else original_bytes
-        est_min = int(original_bytes * 0.45) if original_bytes > 2048 else original_bytes
+        est_rec = int(original_bytes * 0.7) if original_bytes > 8192 else original_bytes
+        est_min = int(original_bytes * 0.45) if original_bytes > 8192 else original_bytes
         feas = _classify_feasibility(original_bytes, est_min, est_rec, target_bytes)
         hint = (
             "Already under target MB."
             if feas == FeasibilityStatus.ALREADY_UNDER_TARGET
-            else "Plain text/data stays near current byte size unless archived."
+            else "Small or plain document kept near current size."
         )
 
     return ItemEstimate(
@@ -294,6 +294,7 @@ def allocate_batch_budgets(
     preserve_crisp_text: bool = True,
     convert_to_pdf: bool = False,
     allow_image_format_fallback: bool = False,
+    combined_pdf: bool = False,
 ) -> BatchBudgetResult:
     """Distribute a combined Target-MB budget proportionally across batch files."""
     if not items:
@@ -332,7 +333,7 @@ def allocate_batch_budgets(
             summary_hint=f"Preset '{preset or 'medium'}' estimated ~{total_rec // 1024} KB total.",
         )
 
-    zip_overhead = (len(items) * 128 + 1024) if len(items) > 1 else 0
+    zip_overhead = 0 if (combined_pdf or len(items) <= 1) else (len(items) * 128 + 1024)
     usable_budget = max(512, total_target_bytes - zip_overhead)
 
     if total_orig <= usable_budget:
@@ -383,18 +384,26 @@ def allocate_batch_budgets(
     headroom = usable_budget - total_min
     spans = [max(0, e.original_bytes - e.estimated_min_bytes) for e in base_estimates]
     total_span = sum(spans)
+    last_flex_idx = max((i for i, s in enumerate(spans) if s > 0), default=-1)
+
+    # First pass computes non-last shares cleanly, reserving exact remainder for last_flex_idx
+    shares: list[int] = [e.estimated_min_bytes for e in base_estimates]
+    for idx, (est, span) in enumerate(zip(base_estimates, spans)):
+        if span == 0:
+            shares[idx] = est.original_bytes
+        elif idx != last_flex_idx and total_span > 0:
+            extra = int(headroom * (span / total_span))
+            shares[idx] = min(est.original_bytes, est.estimated_min_bytes + extra)
+    if last_flex_idx >= 0:
+        allocated_others = sum(s for i, s in enumerate(shares) if i != last_flex_idx)
+        last_est = base_estimates[last_flex_idx]
+        shares[last_flex_idx] = min(
+            last_est.original_bytes,
+            max(last_est.estimated_min_bytes, usable_budget - allocated_others),
+        )
 
     allocated_items: list[ItemEstimate] = []
-    running_sum = 0
-    for idx, (est, span) in enumerate(zip(base_estimates, spans)):
-        if idx == len(base_estimates) - 1:
-            share = min(est.original_bytes, max(est.estimated_min_bytes, usable_budget - running_sum))
-        elif total_span > 0:
-            extra = int(headroom * (span / total_span))
-            share = min(est.original_bytes, est.estimated_min_bytes + extra)
-        else:
-            share = est.estimated_min_bytes
-        running_sum += share
+    for est, share in zip(base_estimates, shares):
         feas = _classify_feasibility(est.original_bytes, est.estimated_min_bytes, est.estimated_recommended_bytes, share)
         allocated_items.append(
             ItemEstimate(

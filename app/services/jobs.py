@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import shutil
 import threading
@@ -15,7 +16,7 @@ from app.engines.archives import create_zip, safe_extract_zip
 from app.engines.estimator import allocate_batch_budgets
 from app.engines.images import IMAGE_EXTENSIONS, compress_image, convert_image, images_to_pdf
 from app.engines.office_docs import compress_ooxml_media, convert_document
-from app.engines.pdf_engine import compress_pdf, merge_pdfs, pdf_to_docx, pdf_to_txt, split_pdf
+from app.engines.pdf_engine import compress_pdf, inspect_pdf, merge_pdfs, pdf_to_docx, pdf_to_txt, split_pdf
 from app.engines.pdf_raster import pdf_to_images
 from app.models import JobCreateRequest, JobItemResult, JobMode, JobStatusResponse, TargetScope
 from app.services.storage import StagedBatch, StagedFileRecord, StorageManager
@@ -42,6 +43,7 @@ class JobManager:
         self.settings = settings
         self.storage = storage
         self._lock = threading.Lock()
+        self._bundle_lock = threading.Lock()
         self._jobs: dict[str, _TrackedJob] = {}
         self._executor = ThreadPoolExecutor(max_workers=settings.max_workers, thread_name_prefix="lfs-worker")
 
@@ -250,10 +252,10 @@ class JobManager:
             )
 
         # General / text / archive fallback
-        if item_target_bytes is not None and rec.info.size_bytes <= item_target_bytes:
+        if item_target_bytes is not None and (rec.info.size_bytes <= item_target_bytes or rec.info.size_bytes <= 8192):
             dst = work_dir / orig_name
             shutil.copy2(src, dst)
-            return dst, orig_name, [], {"already_under_target": True, "reached_target": True}
+            return dst, orig_name, [], {"already_under_target": rec.info.size_bytes <= item_target_bytes, "reached_target": rec.info.size_bytes <= item_target_bytes}
 
         if ext == "zip":
             dst = work_dir / orig_name
@@ -468,27 +470,18 @@ class JobManager:
                 return
 
             # Per-file Convert or Compress
-            per_item_targets: list[int | None] = [req.target_bytes for _ in records]
-            if req.mode == JobMode.COMPRESS and req.scope == TargetScope.TOTAL_BATCH and req.target_bytes is not None:
-                budget = allocate_batch_budgets(
-                    [r.path for r in records],
-                    total_target_bytes=req.target_bytes,
-                    preset=req.preset.value if req.preset else None,
-                    preserve_crisp_text=req.preserve_crisp_text,
-                    allow_image_format_fallback=req.allow_image_format_fallback,
-                )
-                per_item_targets = [est.allocated_target_bytes for est in budget.items]
-
-            for idx, rec in enumerate(records):
+            def _run_one(idx: int, rec: StagedFileRecord, target_b: int | None) -> int | None:
                 with self._lock:
                     job.items[idx].status = "running"
                     job.items[idx].progress = 20
+                item_work_dir = job.out_dir / rec.info.file_id
+                item_work_dir.mkdir(parents=True, exist_ok=True)
                 try:
                     if req.mode == JobMode.CONVERT:
-                        out_path, out_name, warns, details = self._process_single_convert(rec, job.out_dir, req)
+                        out_path, out_name, warns, details = self._process_single_convert(rec, item_work_dir, req)
                     else:
                         out_path, out_name, warns, details = self._process_single_compress(
-                            rec, job.out_dir, req, per_item_targets[idx]
+                            rec, item_work_dir, req, target_b
                         )
                     fid = self._register_output(job, out_path, out_name)
                     out_size = out_path.stat().st_size
@@ -502,12 +495,58 @@ class JobManager:
                         it.output_filename = out_name
                         it.warnings = warns
                         it.details = details
+                    return out_size
                 except Exception as exc:
                     with self._lock:
                         it = job.items[idx]
                         it.status = "failed"
                         it.progress = 100
                         it.error = str(exc)
+                    return None
+
+            if req.mode == JobMode.COMPRESS and req.scope == TargetScope.TOTAL_BATCH and req.target_bytes is not None:
+                def _is_flexible(rec: StagedFileRecord) -> bool:
+                    ext = rec.info.extension.lower()
+                    if f".{ext}" in IMAGE_EXTENSIONS or ext in {"pptx", "docx"}:
+                        return True
+                    if ext == "pdf":
+                        if not req.preserve_crisp_text:
+                            return True
+                        try:
+                            return inspect_pdf(rec.path)["embedded_image_count"] > 0
+                        except Exception:
+                            return False
+                    return False
+
+                indexed = list(enumerate(records))
+                fixed_group = [(i, r) for i, r in indexed if not _is_flexible(r)]
+                flex_group = [(i, r) for i, r in indexed if _is_flexible(r)]
+
+                zip_overhead = (len(records) * 128 + 1024) if len(records) > 1 else 0
+                remaining_budget = max(512, req.target_bytes - zip_overhead)
+
+                for i, r in fixed_group:
+                    out_sz = _run_one(i, r, min(r.info.size_bytes, remaining_budget))
+                    if out_sz is not None:
+                        remaining_budget = max(512, remaining_budget - out_sz)
+
+                for pos, (i, r) in enumerate(flex_group):
+                    rem_records = [rec for _, rec in flex_group[pos:]]
+                    alloc = allocate_batch_budgets(
+                        [rec.path for rec in rem_records],
+                        total_target_bytes=remaining_budget,
+                        preset=req.preset.value if req.preset else None,
+                        preserve_crisp_text=req.preserve_crisp_text,
+                        allow_image_format_fallback=req.allow_image_format_fallback,
+                        combined_pdf=True,
+                    )
+                    target_for_item = alloc.items[0].allocated_target_bytes if alloc.items else remaining_budget
+                    out_sz = _run_one(i, r, target_for_item)
+                    if out_sz is not None:
+                        remaining_budget = max(512, remaining_budget - out_sz)
+            else:
+                for idx, rec in enumerate(records):
+                    _run_one(idx, rec, req.target_bytes)
 
             with self._lock:
                 ok_count = sum(1 for it in job.items if it.status == "completed")
@@ -525,13 +564,13 @@ class JobManager:
 
     def create_and_start_job(self, req: JobCreateRequest) -> JobStatusResponse:
         """Validate staged inputs and dispatch a background batch job."""
-        records = self.storage.resolve_batch_files(req.batch_id, req.file_ids)
+        clean_batch_id = self.storage.validate_id(req.batch_id, "batch_id")
+        records = self.storage.resolve_batch_files(clean_batch_id, req.file_ids)
         if not records:
             raise ValueError("No files selected for job")
 
         job_id = uuid.uuid4().hex[:12]
         out_dir = self.storage.job_dir(job_id)
-        out_dir.mkdir(parents=True, exist_ok=True)
 
         is_combined_single = req.mode in {JobMode.ZIP, JobMode.MERGE_PDF} or (
             req.mode == JobMode.CONVERT
@@ -567,7 +606,7 @@ class JobManager:
 
         job = _TrackedJob(
             job_id=job_id,
-            batch_id=req.batch_id,
+            batch_id=clean_batch_id,
             mode=req.mode,
             status="queued",
             created_at=time.time(),
@@ -576,47 +615,54 @@ class JobManager:
         )
         with self._lock:
             self._jobs[job_id] = job
+            out_dir.mkdir(parents=True, exist_ok=True)
             snapshot = self._to_status_response(job)
 
         self._executor.submit(self._run_job, job_id, records, req)
         return snapshot
 
     def get_job(self, job_id: str) -> JobStatusResponse:
+        clean_id = self.storage.validate_id(job_id, "job_id")
         with self._lock:
-            job = self._jobs.get(job_id)
+            job = self._jobs.get(clean_id)
             if job is None:
-                raise KeyError(f"Unknown or expired job: {job_id}")
+                raise KeyError(f"Unknown or expired job: {clean_id}")
             return self._to_status_response(job)
 
     def get_output_file(self, job_id: str, file_id: str) -> tuple[Path, str]:
+        clean_id = self.storage.validate_id(job_id, "job_id")
         with self._lock:
-            job = self._jobs.get(job_id)
+            job = self._jobs.get(clean_id)
             if job is None or file_id not in job.output_paths:
-                raise KeyError(f"Output '{file_id}' not found in job '{job_id}'")
+                raise KeyError(f"Output '{file_id}' not found in job '{clean_id}'")
             path, filename = job.output_paths[file_id]
         if not path.exists():
             raise FileNotFoundError(f"Output file no longer exists on disk: {filename}")
         return path, filename
 
     def build_batch_zip(self, job_id: str) -> Path:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                raise KeyError(f"Unknown job: {job_id}")
-            if job.bundle_zip and job.bundle_zip.exists():
-                return job.bundle_zip
-            entries = [
-                (job.output_paths[it.output_file_id][0], it.output_filename or Path(job.output_paths[it.output_file_id][0]).name)
-                for it in job.items
-                if it.status == "completed" and it.output_file_id and it.output_file_id in job.output_paths
-            ]
-        if not entries:
-            raise ValueError("No completed output files available to bundle")
-        bundle_path = job.out_dir / f"batch_{job_id}.zip"
-        create_zip(entries, bundle_path, compression="deflate")
-        with self._lock:
-            job.bundle_zip = bundle_path
-        return bundle_path
+        clean_id = self.storage.validate_id(job_id, "job_id")
+        with self._bundle_lock:
+            with self._lock:
+                job = self._jobs.get(clean_id)
+                if job is None:
+                    raise KeyError(f"Unknown job: {clean_id}")
+                if job.bundle_zip and job.bundle_zip.exists():
+                    return job.bundle_zip
+                entries = [
+                    (job.output_paths[it.output_file_id][0], it.output_filename or Path(job.output_paths[it.output_file_id][0]).name)
+                    for it in job.items
+                    if it.status == "completed" and it.output_file_id and it.output_file_id in job.output_paths
+                ]
+            if not entries:
+                raise ValueError("No completed output files available to bundle")
+            bundle_path = job.out_dir / f"batch_{clean_id}.zip"
+            tmp_bundle = job.out_dir / f"batch_{clean_id}.{uuid.uuid4().hex[:6]}.zip.tmp"
+            create_zip(entries, tmp_bundle, compression="deflate")
+            os.replace(tmp_bundle, bundle_path)
+            with self._lock:
+                job.bundle_zip = bundle_path
+            return bundle_path
 
     def promote_output_to_stage(
         self,
@@ -629,13 +675,31 @@ class JobManager:
         return self.storage.stage_existing_file(path, safe_leaf, batch_id=target_batch_id)
 
     def delete_job(self, job_id: str) -> bool:
+        clean_id = self.storage.validate_id(job_id, "job_id")
         with self._lock:
-            job = self._jobs.pop(job_id, None)
-        jdir = job.out_dir if job else self.storage.job_dir(job_id)
+            job = self._jobs.pop(clean_id, None)
+        jdir = job.out_dir if job else self.storage.job_dir(clean_id)
         if jdir.exists():
             shutil.rmtree(jdir, ignore_errors=True)
             return True
         return job is not None
+
+    def evict_expired_jobs(self, ttl_seconds: int) -> int:
+        """Purge expired workspace artifacts on disk and evict stale job metadata from memory."""
+        removed = self.storage.purge_expired(
+            ttl_seconds=ttl_seconds,
+            active_job_ids=self.active_job_ids(),
+            active_batch_ids=self.active_batch_ids(),
+        )
+        with self._lock:
+            stale_ids = [
+                jid
+                for jid, job in self._jobs.items()
+                if job.status not in {"queued", "running"} and not job.out_dir.exists()
+            ]
+            for jid in stale_ids:
+                self._jobs.pop(jid, None)
+        return removed
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=True)

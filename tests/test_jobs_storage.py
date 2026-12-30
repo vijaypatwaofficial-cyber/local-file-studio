@@ -132,3 +132,113 @@ def test_purge_expired_skips_active_jobs_and_cleans_old_idle(tmp_path):
     assert removed >= 1
     assert not old_dir.exists()
     assert active_dir.exists()
+
+
+def test_invalid_batch_id_and_job_id_traversal_rejected(tmp_path):
+    settings = Settings(workspace_tmp=tmp_path)
+    storage = StorageManager(settings)
+    jm = JobManager(settings, storage)
+    try:
+        import pytest
+
+        with pytest.raises(ValueError, match="Invalid"):
+            storage.stage_files([("a.txt", b"hi")], batch_id="../escape")
+        with pytest.raises(ValueError, match="Invalid"):
+            storage.delete_batch("../escape")
+        with pytest.raises(ValueError, match="Invalid"):
+            jm.delete_job("..\\escape")
+    finally:
+        jm.shutdown()
+
+
+def test_same_stem_batch_files_do_not_overwrite_each_other(tmp_path):
+    settings = Settings(workspace_tmp=tmp_path)
+    storage = StorageManager(settings)
+    jm = JobManager(settings, storage)
+    try:
+        b1 = io.BytesIO()
+        Image.new("RGB", (120, 120), (220, 20, 20)).save(b1, format="PNG")
+        b2 = io.BytesIO()
+        Image.new("RGB", (320, 240), (20, 20, 220)).save(b2, format="JPEG", quality=95)
+
+        batch = storage.stage_files([("photo.png", b1.getvalue()), ("photo.jpg", b2.getvalue())])
+        job = jm.create_and_start_job(
+            JobCreateRequest(batch_id=batch.batch_id, mode=JobMode.CONVERT, target_format="pdf")
+        )
+        done = _wait_for_job(jm, job.job_id)
+        assert done.status == "completed"
+        p1, _ = jm.get_output_file(done.job_id, done.items[0].output_file_id)
+        p2, _ = jm.get_output_file(done.job_id, done.items[1].output_file_id)
+        assert p1 != p2
+        assert p1.exists() and p2.exists()
+        assert len(PdfReader(str(p1)).pages) == 1
+        assert len(PdfReader(str(p2)).pages) == 1
+        assert float(PdfReader(str(p1)).pages[0].mediabox.width) != float(PdfReader(str(p2)).pages[0].mediabox.width)
+    finally:
+        jm.shutdown()
+
+
+def test_total_batch_compression_executes_incompressible_first_and_respects_budget(tmp_path):
+    import zipfile
+
+    settings = Settings(workspace_tmp=tmp_path)
+    storage = StorageManager(settings)
+    jm = JobManager(settings, storage)
+    try:
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("random.bin", os.urandom(90_000))
+        zip_bytes = zip_buf.getvalue()
+        small_txt = b"Keep this tiny note readable.\n" * 60  # ~1.8 KB
+        img_a = _noisy_jpg_bytes(800, 560)
+        img_b = _noisy_jpg_bytes(700, 500)
+
+        batch = storage.stage_files(
+            [
+                ("big_a.jpg", img_a),
+                ("archive.zip", zip_bytes),
+                ("note.txt", small_txt),
+                ("big_b.jpg", img_b),
+            ]
+        )
+        target_total = 260_000
+        job = jm.create_and_start_job(
+            JobCreateRequest(
+                batch_id=batch.batch_id,
+                mode=JobMode.COMPRESS,
+                target_bytes=target_total,
+                scope=TargetScope.TOTAL_BATCH,
+            )
+        )
+        done = _wait_for_job(jm, job.job_id)
+        assert done.status == "completed"
+        by_name = {it.source_filename: it for it in done.items}
+        # Tiny text file remains untouched .txt, not unnecessarily re-packed
+        assert by_name["note.txt"].output_filename == "note.txt"
+        assert by_name["note.txt"].output_bytes == len(small_txt)
+        assert done.total_output_bytes <= target_total
+    finally:
+        jm.shutdown()
+
+
+def test_purge_expired_evicts_expired_jobs_from_memory(tmp_path):
+    settings = Settings(workspace_tmp=tmp_path, job_ttl_seconds=10)
+    storage = StorageManager(settings)
+    jm = JobManager(settings, storage)
+    try:
+        import pytest
+
+        batch = storage.stage_files([("a.txt", b"hello world")])
+        job = jm.create_and_start_job(JobCreateRequest(batch_id=batch.batch_id, mode=JobMode.ZIP))
+        done = _wait_for_job(jm, job.job_id)
+        assert done.status == "completed"
+
+        jdir = storage.job_dir(done.job_id)
+        past = time.time() - 3600
+        os.utime(jdir, (past, past))
+        jm.evict_expired_jobs(ttl_seconds=60)
+        assert not jdir.exists()
+        with pytest.raises(KeyError):
+            jm.get_job(done.job_id)
+    finally:
+        jm.shutdown()

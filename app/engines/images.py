@@ -244,21 +244,20 @@ def compress_image(
     original_bytes = src.stat().st_size
     ext, pil_format = _normalize_format(src.suffix)
 
-    if target_bytes is not None and original_bytes <= target_bytes:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        return ImageCompressionResult(
-            output_path=dst,
-            original_bytes=original_bytes,
-            output_bytes=original_bytes,
-            applied_quality=None,
-            applied_scale=1.0,
-            reached_target=True,
-            already_under_target=True,
-        )
-
     img, _ = _open_image_transposed(src)
     try:
+        if target_bytes is not None and original_bytes <= target_bytes:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            return ImageCompressionResult(
+                output_path=dst,
+                original_bytes=original_bytes,
+                output_bytes=original_bytes,
+                applied_quality=None,
+                applied_scale=1.0,
+                reached_target=True,
+                already_under_target=True,
+            )
         if target_bytes is None:
             preset_key = (preset or "medium").lower()
             if preset_key not in _PRESET_SETTINGS:

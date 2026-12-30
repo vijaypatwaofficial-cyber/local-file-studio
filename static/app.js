@@ -104,6 +104,9 @@ function scheduleEstimate() {
 
 async function runEstimate() {
   if (!state.batchId || !state.files.length) return;
+  const combinedPdf =
+    (state.mode === "convert" && state.convertFormat === "pdf" && state.combineImagesPdf && state.files.every((f) => IMAGE_EXTS.has(f.extension)) && state.files.length > 1) ||
+    (state.mode === "pdf_tools" && state.pdfOp === "merge_pdf" && state.alsoCompressInMerge);
   const payload = {
     batch_id: state.batchId,
     file_ids: state.files.map((f) => f.file_id),
@@ -112,6 +115,7 @@ async function runEstimate() {
     scope: state.mode === "compress" ? state.scope : "each_file",
     preserve_crisp_text: state.preserveCrispText,
     convert_to_pdf: state.mode === "convert" && state.convertFormat === "pdf",
+    combined_pdf: combinedPdf,
     allow_image_format_fallback: state.allowPngFallback,
   };
   try {
@@ -334,7 +338,10 @@ function renderQueue() {
     rm.className = "mini-btn";
     rm.textContent = "✕";
     rm.title = "Remove from queue";
-    rm.addEventListener("click", () => {
+    rm.addEventListener("click", async () => {
+      if (state.batchId) {
+        await fetch(`/api/stage/${state.batchId}/files/${f.file_id}`, { method: "DELETE" }).catch(() => {});
+      }
       state.files = state.files.filter((item) => item.file_id !== f.file_id);
       renderAll();
       scheduleEstimate();

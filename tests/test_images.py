@@ -117,3 +117,9 @@ def test_corrupt_image_raises_clean_value_error(tmp_path):
 
     with pytest.raises(ValueError, match="Invalid or unsupported image"):
         convert_image(spoofed, tmp_path / "out.png", "png")
+
+    empty = tmp_path / "empty.jpg"
+    empty.write_bytes(b"")
+    for bad in (spoofed, empty):
+        with pytest.raises(ValueError, match="Invalid or unsupported image"):
+            compress_image(bad, tmp_path / "out_comp.jpg", target_bytes=500_000)
