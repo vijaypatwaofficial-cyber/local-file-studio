@@ -26,6 +26,7 @@ from app.engines.pdf_engine import (
     split_pdf,
 )
 from app.engines.pdf_raster import pdf_to_images
+from app.engines.video import VIDEO_EXTENSIONS, compress_video
 from app.engines.security import (
     is_vault_file,
     lock_office_file,
@@ -36,6 +37,7 @@ from app.engines.security import (
     unlock_vault_file,
 )
 from app.models import JobCreateRequest, JobItemResult, JobMode, JobStatusResponse, TargetScope
+from app.services.history import HistoryManager
 from app.services.storage import StagedBatch, StagedFileRecord, StorageManager
 
 
@@ -56,9 +58,10 @@ class _TrackedJob:
 class JobManager:
     """Executes staged file jobs in a bounded thread pool with live progress tracking."""
 
-    def __init__(self, settings: Settings, storage: StorageManager) -> None:
+    def __init__(self, settings: Settings, storage: StorageManager, history: HistoryManager | None = None) -> None:
         self.settings = settings
         self.storage = storage
+        self.history = history
         self._lock = threading.Lock()
         self._bundle_lock = threading.Lock()
         self._jobs: dict[str, _TrackedJob] = {}
@@ -293,26 +296,35 @@ class JobManager:
             shutil.copy2(src, dst)
             return dst, orig_name, [], {"already_under_target": rec.info.size_bytes <= item_target_bytes, "reached_target": rec.info.size_bytes <= item_target_bytes}
 
-        if ext == "zip":
-            dst = work_dir / orig_name
-            shutil.copy2(src, dst)
-            return (
+        if f".{ext}" in VIDEO_EXTENSIONS:
+            dst = work_dir / f"{stem}_compressed.{ext}"
+            res = compress_video(
+                src,
                 dst,
+                preset=preset_val,
+                target_bytes=item_target_bytes,
+                strip_metadata=req.strip_metadata,
+            )
+            warns = [res.warning] if res.warning else []
+            return (
+                res.output_path,
                 orig_name,
-                ["ZIP archives are already compressed."],
-                {"reached_target": False},
+                warns,
+                {
+                    "already_under_target": res.already_under_target,
+                    "reached_target": res.reached_target,
+                },
             )
 
-        dst = work_dir / f"{stem}.zip"
-        create_zip([(src, orig_name)], dst, compression="lzma" if preset_val == "high" else "deflate")
-        out_size = dst.stat().st_size
-        reached = item_target_bytes is None or out_size <= item_target_bytes
-        warns = (
-            [f"Packed '{orig_name}' as compressed ZIP ({out_size} B)."]
-            if reached
-            else [f"Packed as ZIP ({out_size} B), above requested target."]
+        # Keep real original format instead of wrapping unsupported single files into .zip
+        dst = work_dir / orig_name
+        shutil.copy2(src, dst)
+        return (
+            dst,
+            orig_name,
+            [f"Kept original .{ext.upper() or 'FILE'} format (use Zip / Unzip tab to archive)."],
+            {"reached_target": item_target_bytes is None or rec.info.size_bytes <= item_target_bytes},
         )
-        return dst, f"{stem}.zip", warns, {"reached_target": reached}
 
     def _process_single_lock(
         self,
@@ -388,12 +400,47 @@ class JobManager:
 
         raise ValueError(f"'{orig_name}' is not a supported password-locked file (.pdf, .docx, .pptx, .xlsx, .lfsenc).")
 
+    def _record_job_history(self, job: _TrackedJob) -> None:
+        if self.history is None:
+            return
+        with self._lock:
+            items = list(job.items)
+            paths = dict(job.output_paths)
+            mode_val = job.mode.value
+        for it in items:
+            if it.status != "completed" or not it.output_file_id or it.output_file_id not in paths:
+                continue
+            out_path, out_name = paths[it.output_file_id]
+            try:
+                self.history.record_item(
+                    src_path=out_path,
+                    filename=out_name,
+                    source_filename=it.source_filename,
+                    mode=mode_val,
+                    original_bytes=it.original_bytes,
+                    output_bytes=it.output_bytes or out_path.stat().st_size,
+                    saved_percent=it.saved_percent,
+                    warnings=it.warnings,
+                    details=it.details,
+                )
+            except Exception:
+                continue
+
     def _run_job(self, job_id: str, records: list[StagedFileRecord], req: JobCreateRequest) -> None:
         with self._lock:
             job = self._jobs[job_id]
             job.status = "running"
 
         try:
+            self._execute_job_body(job, records, req)
+        except Exception as exc:
+            with self._lock:
+                job.status = "failed"
+                job.error = str(exc)
+        finally:
+            self._record_job_history(job)
+
+    def _execute_job_body(self, job: _TrackedJob, records: list[StagedFileRecord], req: JobCreateRequest) -> None:
             # Combined multi-file pipelines
             if req.mode == JobMode.CONVERT and req.combine_images_to_pdf and (req.target_format or "").lower() == "pdf":
                 with self._lock:
@@ -680,10 +727,6 @@ class JobManager:
                     job.status = "partial"
                 else:
                     job.status = "failed"
-        except Exception as exc:
-            with self._lock:
-                job.status = "failed"
-                job.error = str(exc)
 
     def create_and_start_job(self, req: JobCreateRequest) -> JobStatusResponse:
         """Validate staged inputs and dispatch a background batch job."""

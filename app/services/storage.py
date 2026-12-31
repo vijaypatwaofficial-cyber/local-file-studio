@@ -15,6 +15,7 @@ from app.engines.archives import inspect_zip
 from app.engines.images import IMAGE_EXTENSIONS, inspect_image
 from app.engines.pdf_engine import inspect_pdf
 from app.engines.security import inspect_vault_file, is_office_encrypted, is_vault_file
+from app.engines.video import VIDEO_EXTENSIONS, inspect_video
 from app.models import StageFileInfo, StageResponse, ZipEntrySummary
 
 SUPPORTED_TARGETS_BY_EXT: dict[str, list[str]] = {
@@ -66,6 +67,8 @@ def _classify_kind(ext: str) -> str:
     low = ext.lower()
     if f".{low}" in IMAGE_EXTENSIONS:
         return "image"
+    if f".{low}" in VIDEO_EXTENSIONS:
+        return "video"
     if low == "pdf":
         return "pdf"
     if low == "zip":
@@ -148,6 +151,9 @@ class StorageManager:
                 width, height = meta["width"], meta["height"]
             except ValueError as exc:
                 note = str(exc)
+        elif kind == "video":
+            meta = inspect_video(path)
+            width, height = meta.get("width"), meta.get("height")
         elif kind == "pdf":
             try:
                 meta = inspect_pdf(path)

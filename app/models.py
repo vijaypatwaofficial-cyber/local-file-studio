@@ -215,3 +215,25 @@ class CleanupResponse(BaseModel):
 
     removed_entries: int
     disk_usage_bytes: int
+
+
+class HistoryItem(BaseModel):
+    """Persisted completed output item retained across app restarts."""
+
+    history_id: str
+    filename: str
+    stored_filename: str
+    source_filename: str
+    mode: str
+    original_bytes: int
+    output_bytes: int
+    saved_percent: float | None = None
+    warnings: list[str] = Field(default_factory=list)
+    details: dict[str, Any] = Field(default_factory=dict)
+    created_at: float
+
+
+class HistoryListResponse(BaseModel):
+    """List of persisted output history items."""
+
+    items: list[HistoryItem]

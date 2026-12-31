@@ -82,7 +82,9 @@ def main() -> None:
             min_size=(380, 620),
             background_color="#080c15",
         )
-        webview.start()
+        profile_dir = (cfg.workspace_tmp / "webview_profile").resolve()
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        webview.start(private_mode=False, storage_path=str(profile_dir))
     finally:
         server.should_exit = True
         server_thread.join(timeout=3.0)

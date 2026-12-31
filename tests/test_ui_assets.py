@@ -40,5 +40,8 @@ def test_ui_assets_exist_and_contain_zero_external_urls():
     assert 'id="strip-metadata"' in html
     assert 'id="pdf-pages-organizer"' in html
     assert 'id="pdf-thumb-grid"' in html
+    assert 'id="history-section"' in html
+    assert 'id="select-toggle-btn"' in html
+    assert 'id="add-folder-btn"' in html
     assert '<select id="sec-lock-method"' not in html
     assert 'name="sec-lock-method"' in html

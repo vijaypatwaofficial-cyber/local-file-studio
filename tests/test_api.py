@@ -540,3 +540,68 @@ def test_api_inline_preview_staged_compare_zip_info_and_csp(tmp_path):
         assert zdata["total_entries"] == 2
         assert sorted(e["name"] for e in zdata["entries"]) == ["preview.pdf", "sample.png"]
 
+
+def test_api_history_persists_across_app_restart_and_video_keeps_real_format(tmp_path):
+    import shutil
+    import subprocess
+
+    ws = tmp_path / "ws"
+    app1 = create_app(Settings(workspace_tmp=ws))
+    with TestClient(app1, base_url="http://127.0.0.1:8000") as c1:
+        png_bytes = _make_png_bytes(220, 160)
+        st = c1.post(
+            "/api/stage",
+            files=[
+                ("files", ("first.png", png_bytes, "image/png")),
+                ("files", ("second.png", png_bytes, "image/png")),
+            ],
+        )
+        assert st.status_code == 200
+        bid = st.json()["batch_id"]
+        first_id = st.json()["files"][0]["file_id"]
+
+        # Selective compression of ONLY first.png leaves second.png staged untouched
+        j1 = _poll_job(
+            c1,
+            c1.post("/api/jobs", json={"batch_id": bid, "mode": "compress", "file_ids": [first_id], "preset": "high"}).json()["job_id"],
+        )
+        assert len(j1["items"]) == 1
+        assert j1["items"][0]["output_filename"] == "first.png"
+
+        # If ffmpeg is present, verify video compresses as .mp4 (NOT .zip!)
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            vid_p = tmp_path / "clip.mp4"
+            subprocess.run(
+                [ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc=duration=1.5:size=640x360:rate=24", "-c:v", "libx264", str(vid_p)],
+                capture_output=True,
+                check=True,
+                timeout=30,
+            )
+            vst = c1.post("/api/stage", files=[("files", ("clip.mp4", vid_p.read_bytes(), "video/mp4"))])
+            assert vst.status_code == 200
+            vjob = _poll_job(
+                c1,
+                c1.post("/api/jobs", json={"batch_id": vst.json()["batch_id"], "mode": "compress", "preset": "high"}).json()["job_id"],
+            )
+            assert vjob["status"] == "completed"
+            assert vjob["items"][0]["output_filename"] == "clip.mp4"
+            assert not vjob["items"][0]["output_filename"].endswith(".zip")
+
+    # Simulate closing and reopening the app with a brand-new create_app() instance
+    app2 = create_app(Settings(workspace_tmp=ws))
+    with TestClient(app2, base_url="http://127.0.0.1:8000") as c2:
+        hist = c2.get("/api/history")
+        assert hist.status_code == 200
+        items = hist.json()["items"]
+        assert any(it["filename"] == "first.png" for it in items)
+        hid = items[0]["history_id"]
+
+        dl = c2.get(f"/api/history/{hid}/download?inline=1")
+        assert dl.status_code == 200
+        assert dl.headers.get("content-disposition", "").startswith("inline;")
+
+        prom = c2.post(f"/api/history/{hid}/promote")
+        assert prom.status_code == 200
+        assert len(prom.json()["files"]) == 1
+

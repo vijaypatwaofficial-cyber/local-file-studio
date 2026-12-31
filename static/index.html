@@ -98,6 +98,7 @@
       <!-- Left: Dynamic Dropzone/Wheel + Compact Batch Queue + Auto-Collapsed Results -->
       <section class="stage-column">
         <input id="file-input" type="file" multiple class="sr-only">
+        <input id="folder-input" type="file" webkitdirectory multiple class="sr-only">
         <div id="stage-drop-mount"></div>
 
         <div class="queue-header" id="queue-header">
@@ -107,13 +108,15 @@
             <span id="queue-bytes-badge" class="mono-muted"></span>
           </div>
           <div class="queue-header-actions">
+            <button type="button" id="select-toggle-btn" class="ghost-btn hidden">Select All</button>
             <button type="button" id="add-more-btn" class="ghost-btn hidden">+ Add Files</button>
+            <button type="button" id="add-folder-btn" class="ghost-btn hidden">+ Folder</button>
             <button type="button" id="clear-queue-btn" class="ghost-btn hidden">Clear</button>
           </div>
         </div>
 
         <div id="empty-queue-hint" class="empty-state">
-          <p>Queue is empty. Add photos, PowerPoint slides, Word docs, PDFs, or ZIP archives to preview target sizes and process offline.</p>
+          <p>Queue is empty. Drop files or folders here—select any single file to shrink or zip without deleting the rest.</p>
         </div>
 
         <div id="queue-list" class="queue-list" aria-live="polite"></div>
@@ -135,6 +138,19 @@
             </div>
           </div>
           <div id="results-list" class="queue-list"></div>
+        </section>
+
+        <section id="history-section" class="results-section hidden">
+          <div class="queue-header">
+            <div class="queue-title-wrap">
+              <h3>Saved History</h3>
+              <span id="history-count-pill" class="count-pill">0 saved</span>
+            </div>
+            <div class="queue-header-actions">
+              <button type="button" id="clear-history-btn" class="ghost-btn-danger">Clear History</button>
+            </div>
+          </div>
+          <div id="history-list" class="queue-list"></div>
         </section>
       </section>
 

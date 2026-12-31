@@ -1781,6 +1781,41 @@ body {
 }
 .pdf-thumb-actions button:hover { border-color: var(--accent); color: var(--accent-hover); }
 
+/* Queue Selection Checkboxes & Quick Per-File Actions */
+.queue-select-cb {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.file-card.queue-row.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.file-card.queue-row.is-unselected {
+  opacity: 0.62;
+}
+
+.row-quick-btn {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-solid);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition), color var(--transition);
+}
+.row-quick-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
 /* Toasts */
 .toast-container {
   position: fixed;

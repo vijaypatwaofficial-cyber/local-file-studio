@@ -26,12 +26,14 @@ from app.models import (
     EstimateResponse,
     FeasibilityStatus,
     HealthResponse,
+    HistoryListResponse,
     JobCreateRequest,
     JobStatusResponse,
     StageFromOutputRequest,
     StageResponse,
     TargetScope,
 )
+from app.services.history import HistoryManager
 from app.services.jobs import JobManager
 from app.services.storage import SUPPORTED_TARGETS_BY_EXT, StorageManager, UploadLimitError
 
@@ -42,6 +44,7 @@ _CSP_POLICY = (
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
     "font-src 'self'; "
     "connect-src 'self'; "
     "frame-src 'self' blob:; "
@@ -65,6 +68,12 @@ _INLINE_MEDIA_TYPES: dict[str, str] = {
     ".html": "text/plain; charset=utf-8",
     ".htm": "text/plain; charset=utf-8",
     ".zip": "application/zip",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".m4v": "video/x-m4v",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -106,11 +115,38 @@ def _serve_local_file(path: Path, raw_name: str, storage: StorageManager, inline
     return FileResponse(path, filename=safe_name, media_type=media_type)
 
 
+def _build_preview_info_payload(path: Path, filename: str) -> dict[str, Any]:
+    ext = path.suffix.lower().lstrip(".")
+    payload: dict[str, Any] = {
+        "filename": filename,
+        "extension": ext,
+        "size_bytes": path.stat().st_size,
+    }
+    if ext == "zip":
+        entries = inspect_zip(path)
+        payload["kind"] = "archive"
+        payload["total_entries"] = len(entries)
+        payload["truncated"] = len(entries) > 500
+        payload["entries"] = [
+            {
+                "name": e.name,
+                "compressed_size": e.compressed_size,
+                "uncompressed_size": e.uncompressed_size,
+                "is_dir": e.is_dir,
+            }
+            for e in entries[:500]
+        ]
+    else:
+        payload["kind"] = ext
+    return payload
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application."""
     cfg = settings or get_settings()
     storage = StorageManager(cfg)
-    jobs = JobManager(cfg, storage)
+    history = HistoryManager(cfg)
+    jobs = JobManager(cfg, storage, history=history)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -145,6 +181,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     application.state.settings = cfg
     application.state.storage = storage
+    application.state.history = history
     application.state.jobs = jobs
 
     @application.middleware("http")
@@ -407,33 +444,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def preview_output_info(job_id: str, file_id: str) -> dict[str, Any]:
         try:
             path, filename = jobs.get_output_file(job_id, file_id)
-            ext = path.suffix.lower().lstrip(".")
-            payload: dict[str, Any] = {
-                "filename": filename,
-                "extension": ext,
-                "size_bytes": path.stat().st_size,
-            }
-            if ext == "zip":
-                entries = inspect_zip(path)
-                payload["kind"] = "archive"
-                payload["total_entries"] = len(entries)
-                payload["truncated"] = len(entries) > 500
-                payload["entries"] = [
-                    {
-                        "name": e.name,
-                        "compressed_size": e.compressed_size,
-                        "uncompressed_size": e.uncompressed_size,
-                        "is_dir": e.is_dir,
-                    }
-                    for e in entries[:500]
-                ]
-            else:
-                payload["kind"] = ext
-            return payload
+            return _build_preview_info_payload(path, filename)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (KeyError, FileNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.get("/api/history", response_model=HistoryListResponse)
+    async def list_history() -> HistoryListResponse:
+        return HistoryListResponse(items=history.list_items())
+
+    @application.get("/api/history/{history_id}/download")
+    async def download_history_file(history_id: str, inline: bool = Query(default=False)) -> FileResponse:
+        try:
+            path, filename = history.get_file(history_id)
+            return _serve_local_file(path, filename, storage, inline=inline)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.get("/api/history/{history_id}/preview-info")
+    async def preview_history_info(history_id: str) -> dict[str, Any]:
+        try:
+            path, filename = history.get_file(history_id)
+            return _build_preview_info_payload(path, filename)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.post("/api/history/{history_id}/promote", response_model=StageResponse)
+    async def promote_history_to_stage(history_id: str, batch_id: str | None = Query(default=None)) -> StageResponse:
+        try:
+            path, filename = history.get_file(history_id)
+            batch = storage.stage_existing_file(path, filename, batch_id=batch_id)
+            return batch.to_response()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.delete("/api/history/{history_id}")
+    async def delete_history_entry(history_id: str) -> dict[str, bool]:
+        try:
+            return {"deleted": history.delete_item(history_id)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.delete("/api/history")
+    async def clear_history_entries() -> dict[str, int]:
+        return {"removed": history.clear_all()}
 
     @application.get("/api/jobs/{job_id}/download-all")
     async def download_all(job_id: str) -> FileResponse:

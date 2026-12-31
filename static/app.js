@@ -17,6 +17,8 @@ const state = {
   mode: "convert", // convert | compress | archive | pdf_tools | security
   batchId: null,
   files: [],
+  selectedFileIds: new Set(),
+  history: [],
   estimates: new Map(),
   estimateSummary: null,
   activeJobId: null,
@@ -59,6 +61,58 @@ const state = {
   previewUrls: [],
   previewAbortController: null,
 };
+
+function getActiveFiles() {
+  return state.files.filter((f) => state.selectedFileIds.has(f.file_id));
+}
+
+async function readDirectoryEntriesRecursive(dirEntry) {
+  const reader = dirEntry.createReader();
+  const collected = [];
+  const readBatch = () =>
+    new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+
+  while (true) {
+    const entries = await readBatch();
+    if (!entries || !entries.length) break;
+    for (const entry of entries) {
+      if (entry.isFile) {
+        const file = await new Promise((resolve) => entry.file(resolve, () => resolve(null)));
+        if (file) collected.push(file);
+      } else if (entry.isDirectory) {
+        const sub = await readDirectoryEntriesRecursive(entry);
+        collected.push(...sub);
+      }
+    }
+  }
+  return collected;
+}
+
+async function extractDroppedFiles(dataTransfer) {
+  const items = dataTransfer?.items;
+  if (items && items.length) {
+    const hasEntryFn = Array.from(items).some((it) => typeof it.webkitGetAsEntry === "function");
+    if (hasEntryFn) {
+      const files = [];
+      for (const item of items) {
+        if (item.kind !== "file") continue;
+        const entry = item.webkitGetAsEntry();
+        if (!entry) {
+          const f = item.getAsFile?.();
+          if (f) files.push(f);
+        } else if (entry.isFile) {
+          const f = await new Promise((resolve) => entry.file(resolve, () => resolve(null)));
+          if (f) files.push(f);
+        } else if (entry.isDirectory) {
+          const dirFiles = await readDirectoryEntriesRecursive(entry);
+          files.push(...dirFiles);
+        }
+      }
+      return files;
+    }
+  }
+  return Array.from(dataTransfer?.files || []);
+}
 
 function $(id) {
   return document.getElementById(id);
@@ -157,10 +211,12 @@ function mountDropArea() {
     clearDragState();
   });
 
-  dz.addEventListener("drop", (e) => {
+  dz.addEventListener("drop", async (e) => {
     e.preventDefault();
     clearDragState();
-    if (e.dataTransfer?.files?.length) stageFiles(e.dataTransfer.files);
+    const dropped = await extractDroppedFiles(e.dataTransfer);
+    if (dropped.length) stageFiles(dropped);
+    else toast("No files found inside dropped folder", true);
   });
 
   if (state.mode === "convert") {
@@ -265,16 +321,18 @@ function renderWheelNodes() {
       }
     });
 
-    btn.addEventListener("drop", (e) => {
+    btn.addEventListener("drop", async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const dropped = e.dataTransfer?.files;
+      const dt = e.dataTransfer;
       const canDropOnPill = !btn.classList.contains("is-disabled");
       clearDragState();
       if (canDropOnPill) {
         state.convertFormat = item.id;
       }
-      if (dropped?.length) stageFiles(dropped, canDropOnPill ? item.id : null);
+      const dropped = await extractDroppedFiles(dt);
+      if (dropped.length) stageFiles(dropped, canDropOnPill ? item.id : null);
+      else toast("No files found inside dropped folder", true);
     });
 
     layer.appendChild(btn);
@@ -1026,7 +1084,7 @@ function evaluatePasswordStrength(pwd) {
 // =========================================================================
 
 function needsEstimate() {
-  if (!state.files.length) return false;
+  if (!getActiveFiles().length) return false;
   if (state.mode === "compress") return true;
   if (state.mode === "convert" && state.convertFormat === "pdf" && state.alsoCompressInConvert) return true;
   if (state.mode === "pdf_tools" && state.pdfOp === "merge_pdf" && state.alsoCompressInMerge) return true;
@@ -1035,6 +1093,7 @@ function needsEstimate() {
 
 function syncInstantEstimatePreview() {
   if (!needsEstimate()) return;
+  const activeFiles = getActiveFiles();
   const banner = $("estimate-banner");
   const pill = $("estimate-feasibility-pill");
   const origEl = $("estimate-orig-total");
@@ -1044,19 +1103,19 @@ function syncInstantEstimatePreview() {
   if (!banner || !pill) return;
 
   banner.classList.remove("hidden");
-  const totalOrig = state.files.reduce((acc, f) => acc + f.size_bytes, 0);
+  const totalOrig = activeFiles.reduce((acc, f) => acc + f.size_bytes, 0);
   if (origEl) origEl.textContent = formatBytes(totalOrig);
 
   if (state.compKind === "target") {
     const allUnder = state.scope === "total_batch"
       ? totalOrig <= state.targetBytes
-      : state.files.every((f) => f.size_bytes <= state.targetBytes);
+      : activeFiles.every((f) => f.size_bytes <= state.targetBytes);
 
     if (allUnder) {
       pill.className = "feas-pill feas-already_under_target";
       pill.textContent = "Already under target";
       if (rangeEl) rangeEl.textContent = formatBytes(totalOrig);
-      if (hintEl) hintEl.textContent = "All files already fit within your target size.";
+      if (hintEl) hintEl.textContent = "Selected file(s) already fit within your target size.";
       if (actionEl) {
         actionEl.classList.add("hidden");
         actionEl.innerHTML = "";
@@ -1065,7 +1124,7 @@ function syncInstantEstimatePreview() {
       pill.className = "feas-pill feas-achievable";
       pill.textContent = "Will compress";
       if (rangeEl) rangeEl.textContent = `≤ ${formatBytes(state.targetBytes)}`;
-      if (hintEl) hintEl.textContent = `Targeting ${formatBytes(state.targetBytes)} across ${state.files.length} file${state.files.length === 1 ? "" : "s"}…`;
+      if (hintEl) hintEl.textContent = `Targeting ${formatBytes(state.targetBytes)} across ${activeFiles.length} selected file${activeFiles.length === 1 ? "" : "s"}…`;
       if (actionEl) {
         actionEl.classList.add("hidden");
         actionEl.innerHTML = "";
@@ -1096,7 +1155,8 @@ function scheduleEstimate(delayMs = 100) {
 }
 
 async function runEstimate() {
-  if (!state.batchId || !state.files.length) return;
+  const activeFiles = getActiveFiles();
+  if (!state.batchId || !activeFiles.length) return;
   if (state.estimateController) {
     state.estimateController.abort();
   }
@@ -1107,13 +1167,13 @@ async function runEstimate() {
     (state.mode === "convert" &&
       state.convertFormat === "pdf" &&
       state.combineImagesPdf &&
-      state.files.every((f) => IMAGE_EXTS.has(f.extension)) &&
-      state.files.length > 1) ||
+      activeFiles.every((f) => IMAGE_EXTS.has(f.extension)) &&
+      activeFiles.length > 1) ||
     (state.mode === "pdf_tools" && state.pdfOp === "merge_pdf" && state.alsoCompressInMerge);
 
   const payload = {
     batch_id: state.batchId,
-    file_ids: state.files.map((f) => f.file_id),
+    file_ids: activeFiles.map((f) => f.file_id),
     preset: state.compKind === "preset" ? state.preset : null,
     target_bytes: state.compKind === "target" ? state.targetBytes : null,
     scope: state.mode === "compress" ? state.scope : "each_file",
@@ -1270,8 +1330,18 @@ async function stageFiles(fileList, forcedConvertTarget = null) {
       throw new Error(err.detail || "Failed to stage files");
     }
     const data = await res.json();
+    const previousIds = new Set(state.files.map((f) => f.file_id));
     state.batchId = data.batch_id;
     state.files = data.files;
+    // Select newly added files while preserving existing manual selection choices
+    for (const f of data.files) {
+      if (!previousIds.has(f.file_id)) {
+        state.selectedFileIds.add(f.file_id);
+      }
+    }
+    if (!state.selectedFileIds.size && data.files.length) {
+      data.files.forEach((f) => state.selectedFileIds.add(f.file_id));
+    }
     if (forcedConvertTarget) {
       const { allowed, reasons } = getConvertCompatibility(state.files);
       if (allowed.has(forcedConvertTarget)) {
@@ -1307,10 +1377,25 @@ function renderQueue() {
   const list = $("queue-list");
   list.innerHTML = "";
   const hasFiles = state.files.length > 0;
+  // Prune stale selections
+  const validIds = new Set(state.files.map((f) => f.file_id));
+  for (const id of Array.from(state.selectedFileIds)) {
+    if (!validIds.has(id)) state.selectedFileIds.delete(id);
+  }
+  const activeCount = state.selectedFileIds.size;
+
   $("empty-queue-hint").classList.toggle("hidden", hasFiles);
+  $("select-toggle-btn")?.classList.toggle("hidden", state.files.length < 2);
+  if ($("select-toggle-btn")) {
+    $("select-toggle-btn").textContent = activeCount === state.files.length ? "Deselect All" : "Select All";
+  }
   $("add-more-btn").classList.toggle("hidden", !hasFiles);
+  $("add-folder-btn")?.classList.toggle("hidden", !hasFiles);
   $("clear-queue-btn").classList.toggle("hidden", !hasFiles);
-  $("queue-count-badge").textContent = `${state.files.length} file${state.files.length === 1 ? "" : "s"}`;
+  $("queue-count-badge").textContent =
+    hasFiles && activeCount !== state.files.length
+      ? `${activeCount}/${state.files.length} selected`
+      : `${state.files.length} file${state.files.length === 1 ? "" : "s"}`;
   const totalBytes = state.files.reduce((acc, f) => acc + f.size_bytes, 0);
   $("queue-bytes-badge").textContent = hasFiles ? formatBytes(totalBytes) : "";
 
@@ -1321,14 +1406,31 @@ function renderQueue() {
     (state.mode === "convert" && state.convertFormat === "pdf" && state.combineImagesPdf);
 
   state.files.forEach((f, idx) => {
+    const isSelected = state.selectedFileIds.has(f.file_id);
     const card = document.createElement("div");
-    card.className = "file-card queue-row";
+    card.className = `file-card queue-row ${isSelected ? "is-selected" : "is-unselected"}`;
 
     const main = document.createElement("div");
     main.className = "row-main";
 
     const ident = document.createElement("div");
     ident.className = "file-identity";
+    ident.style.cursor = "pointer";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "queue-select-cb";
+    cb.checked = isSelected;
+    cb.title = "Select or deselect this file for processing";
+    const toggleSelect = () => {
+      if (state.selectedFileIds.has(f.file_id)) state.selectedFileIds.delete(f.file_id);
+      else state.selectedFileIds.add(f.file_id);
+      renderAll();
+      scheduleEstimate();
+    };
+    cb.addEventListener("click", (e) => e.stopPropagation());
+    cb.addEventListener("change", toggleSelect);
+    ident.addEventListener("click", toggleSelect);
 
     const badge = document.createElement("div");
     badge.className = `type-badge kind-${f.kind}`;
@@ -1340,7 +1442,7 @@ function renderQueue() {
     const nameEl = document.createElement("span");
     nameEl.className = "file-name";
     nameEl.title = f.filename;
-    nameEl.textContent = truncateMiddle(f.filename, 36);
+    nameEl.textContent = truncateMiddle(f.filename, 34);
 
     const sub = document.createElement("span");
     sub.className = "file-sub mono-num";
@@ -1360,7 +1462,7 @@ function renderQueue() {
     }
 
     const est = state.estimates.get(f.file_id);
-    if (est) {
+    if (est && isSelected) {
       const pill = document.createElement("span");
       pill.className = `feas-pill feas-${est.feasibility}`;
       pill.title = est.strategy_hint;
@@ -1368,10 +1470,43 @@ function renderQueue() {
       info.appendChild(pill);
     }
 
-    ident.append(badge, info);
+    ident.append(cb, badge, info);
 
     const ctrls = document.createElement("div");
     ctrls.className = "row-actions";
+
+    const shrinkBtn = document.createElement("button");
+    shrinkBtn.type = "button";
+    shrinkBtn.className = "row-quick-btn";
+    shrinkBtn.textContent = "Shrink";
+    shrinkBtn.title = `Select only ${f.filename} and compress`;
+    shrinkBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.selectedFileIds = new Set([f.file_id]);
+      switchMode("compress");
+      $("target-size-input")?.focus();
+    });
+
+    const zipOneBtn = document.createElement("button");
+    zipOneBtn.type = "button";
+    zipOneBtn.className = "row-quick-btn";
+    zipOneBtn.textContent = "Zip";
+    zipOneBtn.title = `Zip only ${f.filename} without removing other files`;
+    zipOneBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.selectedFileIds = new Set([f.file_id]);
+      renderAll();
+      const baseStem = f.filename.includes(".") ? f.filename.slice(0, f.filename.lastIndexOf(".")) : f.filename;
+      dispatchBatchJob({
+        batch_id: state.batchId,
+        mode: "zip",
+        file_ids: [f.file_id],
+        zip_compression: state.zipCompression,
+        archive_name: `${baseStem}.zip`,
+      });
+    });
+
+    ctrls.append(shrinkBtn, zipOneBtn);
     if (allowReorder && state.files.length > 1) {
       const up = document.createElement("button");
       up.type = "button";
@@ -1439,27 +1574,31 @@ function renderQueue() {
 
 function getRunLabel() {
   if (!state.files.length) return "Add files to start";
+  const active = getActiveFiles();
+  if (!active.length) return "Select files to process";
+  const countSuffix = active.length < state.files.length ? ` (${active.length})` : "";
   if (state.mode === "convert") {
-    const { allowed } = getConvertCompatibility(state.files);
+    const { allowed } = getConvertCompatibility(active);
     if (!allowed.has(state.convertFormat)) return "Incompatible target format";
-    return `Convert to ${state.convertFormat.toUpperCase()}${state.alsoCompressInConvert && state.convertFormat === "pdf" ? " + Compress" : ""}`;
+    return `Convert${countSuffix} to ${state.convertFormat.toUpperCase()}${state.alsoCompressInConvert && state.convertFormat === "pdf" ? " + Compress" : ""}`;
   }
   if (state.mode === "compress") {
-    return state.compKind === "target" ? `Compress to ${formatBytes(state.targetBytes)}` : `Compress (${state.preset})`;
+    return state.compKind === "target" ? `Compress${countSuffix} to ${formatBytes(state.targetBytes)}` : `Compress${countSuffix} (${state.preset})`;
   }
   if (state.mode === "archive") {
-    return state.archiveOp === "zip" ? "Create ZIP Archive" : "Extract ZIP Files";
+    return state.archiveOp === "zip" ? `Create ZIP${countSuffix}` : `Extract ZIP${countSuffix}`;
   }
   if (state.mode === "security") {
-    return state.secOp === "lock" ? "Lock Files with AES-256" : "Unlock Protected Files";
+    return state.secOp === "lock" ? `Lock${countSuffix} with AES-256` : `Unlock${countSuffix}`;
   }
-  return state.pdfOp === "merge_pdf" ? "Merge PDFs" : "Split PDF";
+  return state.pdfOp === "merge_pdf" ? `Merge PDFs${countSuffix}` : `Split PDF${countSuffix}`;
 }
 
 function updateRunButtons() {
-  let valid = state.files.length > 0 && !state.activeJobId;
+  const active = getActiveFiles();
+  let valid = active.length > 0 && !state.activeJobId;
   if (valid && state.mode === "convert") {
-    const { allowed } = getConvertCompatibility(state.files);
+    const { allowed } = getConvertCompatibility(active);
     if (!allowed.has(state.convertFormat)) valid = false;
   }
   const label = state.activeJobId ? "Processing…" : getRunLabel();
@@ -1657,8 +1796,18 @@ async function chainOutputToMode(jobId, fileId, destMode) {
     });
     if (!res.ok) throw new Error("Could not promote output to staging");
     const data = await res.json();
+    const previousIds = new Set(state.files.map((f) => f.file_id));
     state.batchId = data.batch_id;
     state.files = data.files;
+    // Select newly added files while preserving existing manual selection choices
+    for (const f of data.files) {
+      if (!previousIds.has(f.file_id)) {
+        state.selectedFileIds.add(f.file_id);
+      }
+    }
+    if (!state.selectedFileIds.size && data.files.length) {
+      data.files.forEach((f) => state.selectedFileIds.add(f.file_id));
+    }
     autoSelectSmartDefaults();
     switchMode(destMode);
     pulseQueueFeedback();
@@ -1734,10 +1883,11 @@ async function runAggressiveRasterize(jobId, item) {
 }
 
 async function startBatchJob() {
-  if (!state.batchId || !state.files.length || state.activeJobId) return;
+  const activeFiles = getActiveFiles();
+  if (!state.batchId || !activeFiles.length || state.activeJobId) return;
 
   if (state.mode === "convert") {
-    const { allowed, reasons } = getConvertCompatibility(state.files);
+    const { allowed, reasons } = getConvertCompatibility(activeFiles);
     if (!allowed.has(state.convertFormat)) {
       toast(reasons.get(state.convertFormat) || "Selected conversion is not valid for these files", true);
       return;
@@ -1775,15 +1925,15 @@ async function startBatchJob() {
   await dispatchBatchJob({
     batch_id: state.batchId,
     mode: apiMode,
-    file_ids: state.files.map((f) => f.file_id),
+    file_ids: activeFiles.map((f) => f.file_id),
     target_format: state.mode === "convert" ? state.convertFormat : null,
     page_size: state.pageSize,
     combine_images_to_pdf:
       state.mode === "convert" &&
       state.convertFormat === "pdf" &&
       state.combineImagesPdf &&
-      state.files.every((f) => IMAGE_EXTS.has(f.extension)) &&
-      state.files.length > 1,
+      activeFiles.every((f) => IMAGE_EXTS.has(f.extension)) &&
+      activeFiles.length > 1,
     convert_quality: state.mode === "convert" && ["jpg", "webp"].includes(state.convertFormat) ? state.convertQuality : null,
     pdf_dpi: state.pdfDpi,
     preset: useCompress && state.compKind === "preset" ? state.preset : null,
@@ -1830,6 +1980,7 @@ function pollJob(jobId) {
         state.activeJobId = null;
         updateRunButtons();
         refreshHealth();
+        refreshHistory();
         if (job.status === "completed") toast("Batch completed locally");
         else if (job.status === "partial") toast("Batch finished with some item failures", true);
         else toast("Batch failed — check item details", true);
@@ -2134,7 +2285,176 @@ function renderZipPreview(body, info) {
   body.appendChild(wrap);
 }
 
+async function refreshHistory() {
+  try {
+    const res = await fetch("/api/history");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.history = data.items || [];
+    renderHistory();
+  } catch {
+    // Ignore transient errors
+  }
+}
+
+async function promoteHistoryToMode(historyId, destMode) {
+  try {
+    const res = await fetch(`/api/history/${historyId}/promote`, { method: "POST" });
+    if (!res.ok) throw new Error("Could not load history item into queue");
+    const data = await res.json();
+    state.batchId = data.batch_id;
+    state.files = data.files;
+    state.selectedFileIds = new Set(data.files.map((f) => f.file_id));
+    autoSelectSmartDefaults();
+    switchMode(destMode);
+    pulseQueueFeedback();
+    toast(`Loaded saved file into ${destMode} queue`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function openHistoryPreview(item) {
+  const pseudoJob = { job_id: `hist_${item.history_id}`, batch_id: null };
+  const downloadUrl = `/api/history/${item.history_id}/download`;
+  const inlineUrl = `${downloadUrl}?inline=1`;
+  const infoUrl = `/api/history/${item.history_id}/preview-info`;
+  await openPreviewWithUrls(
+    pseudoJob,
+    {
+      output_file_id: item.history_id,
+      output_filename: item.filename,
+      source_filename: item.source_filename,
+      original_bytes: item.original_bytes,
+      output_bytes: item.output_bytes,
+      saved_percent: item.saved_percent,
+      warnings: item.warnings,
+    },
+    { downloadUrl, inlineUrl, infoUrl },
+  );
+}
+
+function renderHistory() {
+  const section = $("history-section");
+  const list = $("history-list");
+  const countPill = $("history-count-pill");
+  if (!section || !list || !countPill) return;
+
+  if (!state.history.length) {
+    section.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+  section.classList.remove("hidden");
+  countPill.textContent = `${state.history.length} saved`;
+  list.innerHTML = "";
+
+  state.history.forEach((it) => {
+    const card = document.createElement("div");
+    card.className = "file-card queue-row";
+
+    const main = document.createElement("div");
+    main.className = "row-main";
+
+    const ident = document.createElement("div");
+    ident.className = "file-identity";
+
+    const ext = it.filename.includes(".") ? it.filename.split(".").pop().toUpperCase().slice(0, 4) : "OUT";
+    const badge = document.createElement("div");
+    badge.className = `type-badge${ext === "PDF" ? " kind-pdf" : (ext === "ZIP" || ext === "LFSE" ? " kind-vault" : "")}`;
+    badge.textContent = ext;
+
+    const info = document.createElement("div");
+    info.className = "row-info";
+
+    const title = document.createElement("button");
+    title.type = "button";
+    title.className = "file-name file-name-btn";
+    title.title = `Click to preview ${it.filename}`;
+    title.textContent = truncateMiddle(it.filename, 34);
+    title.addEventListener("click", () => openHistoryPreview(it));
+
+    const sub = document.createElement("span");
+    sub.className = "file-sub mono-num";
+    const pct = it.saved_percent > 0 ? ` (-${it.saved_percent}%)` : "";
+    const ts = new Date((it.created_at || 0) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    sub.textContent = `${formatBytes(it.original_bytes)} → ${formatBytes(it.output_bytes)}${pct} · ${ts}`;
+
+    info.append(title, sub);
+    ident.append(badge, info);
+
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "preview-btn";
+    prevBtn.appendChild(createEyeIcon());
+    const prevLbl = document.createElement("span");
+    prevLbl.textContent = "Preview";
+    prevBtn.appendChild(prevLbl);
+    prevBtn.addEventListener("click", () => openHistoryPreview(it));
+
+    const dl = document.createElement("a");
+    dl.className = "primary-btn-sm";
+    dl.href = `/api/history/${it.history_id}/download`;
+    dl.download = it.filename;
+    dl.textContent = "Save";
+
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "mini-btn";
+    rm.textContent = "✕";
+    rm.title = "Delete from Saved History";
+    rm.addEventListener("click", async () => {
+      await fetch(`/api/history/${it.history_id}`, { method: "DELETE" }).catch(() => {});
+      state.history = state.history.filter((h) => h.history_id !== it.history_id);
+      renderHistory();
+    });
+
+    actions.append(prevBtn, dl, rm);
+    main.append(ident, actions);
+    card.appendChild(main);
+
+    const chainBar = document.createElement("div");
+    chainBar.className = "result-actions";
+    const chainGroup = document.createElement("div");
+    chainGroup.className = "chain-group";
+    const lbl = document.createElement("span");
+    lbl.className = "chain-label";
+    lbl.textContent = "Send to:";
+    chainGroup.appendChild(lbl);
+
+    [
+      ["Compress", "compress"],
+      ["Convert", "convert"],
+      ["Zip", "archive"],
+      ["Lock", "security"],
+    ].forEach(([text, destMode]) => {
+      const cBtn = document.createElement("button");
+      cBtn.type = "button";
+      cBtn.className = "chain-btn";
+      cBtn.textContent = text;
+      cBtn.addEventListener("click", () => promoteHistoryToMode(it.history_id, destMode));
+      chainGroup.appendChild(cBtn);
+    });
+    chainBar.appendChild(chainGroup);
+    card.appendChild(chainBar);
+
+    list.appendChild(card);
+  });
+}
+
 async function openOutputPreview(job, item) {
+  const downloadUrl = `/api/jobs/${job.job_id}/download/${item.output_file_id}`;
+  return openPreviewWithUrls(job, item, {
+    downloadUrl,
+    inlineUrl: `${downloadUrl}?inline=1`,
+    infoUrl: `/api/jobs/${job.job_id}/preview-info/${item.output_file_id}`,
+  });
+}
+
+async function openPreviewWithUrls(job, item, { downloadUrl, inlineUrl, infoUrl }) {
   cleanupPreviewMedia();
   const modal = $("preview-modal");
   const body = $("preview-body");
@@ -2145,8 +2465,6 @@ async function openOutputPreview(job, item) {
 
   const outName = item.output_filename || item.source_filename || "output";
   const ext = outName.includes(".") ? outName.split(".").pop().toLowerCase() : "";
-  const downloadUrl = `/api/jobs/${job.job_id}/download/${item.output_file_id}`;
-  const inlineUrl = `${downloadUrl}?inline=1`;
 
   const badge = $("preview-type-badge");
   badge.textContent = (ext || "OUT").toUpperCase().slice(0, 4);
@@ -2232,8 +2550,25 @@ async function openOutputPreview(job, item) {
       return;
     }
 
+    if (["mp4", "webm", "mov", "m4v"].includes(ext)) {
+      const res = await fetch(inlineUrl, { signal: controller.signal });
+      if (!res.ok) throw new Error("Could not load video preview");
+      const rawBlob = await res.blob();
+      if (controller.signal.aborted) return;
+      const blobUrl = createTrackedBlobUrl(rawBlob);
+      body.innerHTML = "";
+      const vid = document.createElement("video");
+      vid.controls = true;
+      vid.style.width = "100%";
+      vid.style.height = "100%";
+      vid.style.background = "#020617";
+      vid.src = blobUrl;
+      body.appendChild(vid);
+      return;
+    }
+
     if (ext === "zip") {
-      const res = await fetch(`/api/jobs/${job.job_id}/preview-info/${item.output_file_id}`, { signal: controller.signal });
+      const res = await fetch(infoUrl, { signal: controller.signal });
       if (!res.ok) throw new Error("Could not inspect ZIP archive");
       const info = await res.json();
       if (controller.signal.aborted) return;
@@ -2336,11 +2671,35 @@ function bindGlobalEvents() {
   });
 
   const fi = $("file-input");
+  const fo = $("folder-input");
   $("add-more-btn").addEventListener("click", () => fi.click());
+  $("add-folder-btn")?.addEventListener("click", () => fo?.click());
   fi.addEventListener("change", () => {
     const picked = Array.from(fi.files || []);
     fi.value = "";
     if (picked.length) stageFiles(picked);
+  });
+  fo?.addEventListener("change", () => {
+    const picked = Array.from(fo.files || []);
+    fo.value = "";
+    if (picked.length) stageFiles(picked);
+  });
+
+  $("select-toggle-btn")?.addEventListener("click", () => {
+    if (state.selectedFileIds.size === state.files.length) {
+      state.selectedFileIds.clear();
+    } else {
+      state.files.forEach((f) => state.selectedFileIds.add(f.file_id));
+    }
+    renderAll();
+    scheduleEstimate();
+  });
+
+  $("clear-history-btn")?.addEventListener("click", async () => {
+    await fetch("/api/history", { method: "DELETE" }).catch(() => {});
+    state.history = [];
+    renderHistory();
+    toast("Cleared saved history");
   });
 
   $("clear-queue-btn").addEventListener("click", async () => {
@@ -2349,6 +2708,7 @@ function bindGlobalEvents() {
     }
     state.batchId = null;
     state.files = [];
+    state.selectedFileIds.clear();
     state.estimates.clear();
     state.estimateSummary = null;
     $("estimate-banner").classList.add("hidden");
@@ -2387,6 +2747,7 @@ bindGlobalEvents();
 mountDropArea();
 mountActivePanel();
 refreshHealth();
+refreshHistory();
 renderAll();
 
 if ("serviceWorker" in navigator) {

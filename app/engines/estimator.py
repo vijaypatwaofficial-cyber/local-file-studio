@@ -8,6 +8,7 @@ import zipfile
 
 from app.engines.images import IMAGE_EXTENSIONS, _encode_bytes, _open_image_transposed, _scale_image
 from app.engines.pdf_engine import inspect_pdf
+from app.engines.video import VIDEO_EXTENSIONS
 from app.models import FeasibilityStatus
 
 
@@ -250,6 +251,24 @@ def estimate_file(
     if ext in IMAGE_EXTENSIONS:
         return _estimate_image(
             path, original_bytes, target_bytes, preset, convert_to_pdf, allow_image_format_fallback
+        )
+    if ext in VIDEO_EXTENSIONS:
+        est_rec = max(16384, int(original_bytes * 0.45))
+        est_min = max(12288, int(original_bytes * 0.12))
+        feas = _classify_feasibility(original_bytes, est_min, est_rec, target_bytes)
+        hint = (
+            "Already under target size; video will stay untouched."
+            if feas == FeasibilityStatus.ALREADY_UNDER_TARGET
+            else f"Compresses {ext.lstrip('.').upper()} video natively via ffmpeg (keeps real video format)."
+        )
+        return ItemEstimate(
+            path=path,
+            original_bytes=original_bytes,
+            estimated_min_bytes=est_min,
+            estimated_recommended_bytes=est_rec,
+            feasibility=feas,
+            strategy_hint=hint,
+            allocated_target_bytes=target_bytes,
         )
     if ext == ".pdf":
         return _estimate_pdf(path, original_bytes, target_bytes, preset, preserve_crisp_text)
