@@ -33,15 +33,21 @@ Write-Host "Installing offline dependencies..." -ForegroundColor Cyan
 & $Py -m pip install --upgrade pip | Out-Null
 & $Py -m pip install -r requirements.txt
 
-# Create Desktop shortcut for 1-click offline launch
+# Create Desktop shortcut for 1-click standalone native desktop launch
 try {
     $Desktop = [Environment]::GetFolderPath("Desktop")
     $ShortcutPath = Join-Path $Desktop "Local File Studio.lnk"
     $WshShell = New-Object -ComObject WScript.Shell
     $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
-    $Shortcut.TargetPath = Join-Path $InstallDir "scripts\start.bat"
+    $PywPath = Join-Path $InstallDir ".venv\Scripts\pythonw.exe"
+    if (Test-Path $PywPath) {
+        $Shortcut.TargetPath = $PywPath
+        $Shortcut.Arguments = "-m app.desktop"
+    } else {
+        $Shortcut.TargetPath = Join-Path $InstallDir "scripts\start.bat"
+    }
     $Shortcut.WorkingDirectory = $InstallDir
-    $Shortcut.Description = "Launch Local File Studio (100% Offline)"
+    $Shortcut.Description = "Launch Local File Studio (Standalone Offline App)"
     $Shortcut.Save()
     Write-Host "Created Desktop shortcut: $ShortcutPath" -ForegroundColor Green
 } catch {
@@ -49,5 +55,5 @@ try {
 }
 
 Write-Host ""
-Write-Host "Install complete! Starting Local File Studio at http://127.0.0.1:8000 ..." -ForegroundColor Green
+Write-Host "Install complete! Launching Local File Studio..." -ForegroundColor Green
 & (Join-Path $InstallDir "scripts\start.ps1")

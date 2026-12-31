@@ -29,3 +29,8 @@ def test_desktop_and_termux_launchers_and_readme_exist():
     assert "Termux" in readme
     assert "127.0.0.1" in readme
     assert "Target MB" in readme or "Target-MB" in readme
+
+    from app.desktop import _pick_free_port
+
+    port = _pick_free_port(0)
+    assert 1 <= port <= 65535
