@@ -68,23 +68,32 @@ function getActiveFiles() {
 }
 
 async function readDirectoryEntriesRecursive(dirEntry) {
-  const reader = dirEntry.createReader();
   const collected = [];
-  const readBatch = () =>
-    new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+  try {
+    const reader = dirEntry.createReader();
+    const readBatch = () =>
+      new Promise((resolve, reject) => reader.readEntries(resolve, reject));
 
-  while (true) {
-    const entries = await readBatch();
-    if (!entries || !entries.length) break;
-    for (const entry of entries) {
-      if (entry.isFile) {
-        const file = await new Promise((resolve) => entry.file(resolve, () => resolve(null)));
-        if (file) collected.push(file);
-      } else if (entry.isDirectory) {
-        const sub = await readDirectoryEntriesRecursive(entry);
-        collected.push(...sub);
+    while (true) {
+      let entries;
+      try {
+        entries = await readBatch();
+      } catch {
+        break;
+      }
+      if (!entries || !entries.length) break;
+      for (const entry of entries) {
+        if (entry.isFile) {
+          const file = await new Promise((resolve) => entry.file(resolve, () => resolve(null)));
+          if (file) collected.push(file);
+        } else if (entry.isDirectory) {
+          const sub = await readDirectoryEntriesRecursive(entry);
+          collected.push(...sub);
+        }
       }
     }
+  } catch {
+    // Ignore unreadable directory entries and return collected files
   }
   return collected;
 }
@@ -215,9 +224,14 @@ function mountDropArea() {
   dz.addEventListener("drop", async (e) => {
     e.preventDefault();
     clearDragState();
+    const summary = $("compact-drop-summary");
+    if (summary) summary.textContent = "Reading dropped files or folder...";
     const dropped = await extractDroppedFiles(e.dataTransfer);
     if (dropped.length) stageFiles(dropped);
-    else toast("No files found inside dropped folder", true);
+    else {
+      updateCompactDropzone();
+      toast("No files found inside dropped folder", true);
+    }
   });
 
   if (state.mode === "convert") {
@@ -1325,31 +1339,61 @@ function pulseQueueFeedback() {
 async function stageFiles(fileList, forcedConvertTarget = null) {
   const filesArr = Array.from(fileList || []);
   if (!filesArr.length) return;
-  const form = new FormData();
+
+  // Split large folders/batches into manageable chunks so UI stays responsive and shows progress
+  const MAX_CHUNK_FILES = 12;
+  const MAX_CHUNK_BYTES = 40 * 1024 * 1024;
+  const chunks = [];
+  let current = [];
+  let currentBytes = 0;
   for (const f of filesArr) {
-    form.append("files", f);
-  }
-  if (state.batchId) {
-    form.append("batch_id", state.batchId);
-  }
-  try {
-    const res = await fetch("/api/stage", { method: "POST", body: form });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || "Failed to stage files");
+    const fSize = f.size || 0;
+    if (current.length > 0 && (current.length >= MAX_CHUNK_FILES || currentBytes + fSize > MAX_CHUNK_BYTES)) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
     }
-    const data = await res.json();
-    const previousIds = new Set(state.files.map((f) => f.file_id));
-    state.batchId = data.batch_id;
-    state.files = data.files;
-    // Select newly added files while preserving existing manual selection choices
-    for (const f of data.files) {
-      if (!previousIds.has(f.file_id)) {
-        state.selectedFileIds.add(f.file_id);
+    current.push(f);
+    currentBytes += fSize;
+  }
+  if (current.length) chunks.push(current);
+
+  const summary = $("compact-drop-summary");
+  let stagedSoFar = 0;
+  try {
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const chunk = chunks[idx];
+      if (summary) {
+        summary.textContent = `Staging ${stagedSoFar + 1}–${stagedSoFar + chunk.length} of ${filesArr.length} files...`;
+      }
+      const form = new FormData();
+      for (const f of chunk) {
+        form.append("files", f);
+      }
+      if (state.batchId) {
+        form.append("batch_id", state.batchId);
+      }
+      const res = await fetch("/api/stage", { method: "POST", body: form });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Failed to stage files");
+      }
+      const data = await res.json();
+      const previousIds = new Set(state.files.map((f) => f.file_id));
+      state.batchId = data.batch_id;
+      state.files = data.files;
+      for (const f of data.files) {
+        if (!previousIds.has(f.file_id)) {
+          state.selectedFileIds.add(f.file_id);
+        }
+      }
+      stagedSoFar += chunk.length;
+      if (chunks.length > 1) {
+        renderQueue();
       }
     }
-    if (!state.selectedFileIds.size && data.files.length) {
-      data.files.forEach((f) => state.selectedFileIds.add(f.file_id));
+    if (!state.selectedFileIds.size && state.files.length) {
+      state.files.forEach((f) => state.selectedFileIds.add(f.file_id));
     }
     if (forcedConvertTarget) {
       const { allowed, reasons } = getConvertCompatibility(state.files);
@@ -1366,6 +1410,7 @@ async function stageFiles(fileList, forcedConvertTarget = null) {
     refreshHealth();
     toast(`Staged ${filesArr.length} file${filesArr.length > 1 ? "s" : ""} locally`);
   } catch (err) {
+    updateCompactDropzone();
     toast(err.message, true);
   }
 }

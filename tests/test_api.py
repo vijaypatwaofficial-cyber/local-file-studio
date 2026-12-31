@@ -629,3 +629,18 @@ def test_api_zip_precompress_media_shrinks_far_beyond_lossless_zip(tmp_path):
         assert ultra_zip["status"] == "completed"
         assert ultra_zip["items"][0]["output_bytes"] < lossless_zip["items"][0]["output_bytes"] * 0.4
 
+
+def test_api_stage_allows_more_than_50_files_chunked(tmp_path):
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        chunk1 = [("files", (f"doc_{i:03d}.txt", b"hello", "text/plain")) for i in range(35)]
+        st1 = client.post("/api/stage", files=chunk1)
+        assert st1.status_code == 200
+        bid = st1.json()["batch_id"]
+
+        chunk2 = [("files", (f"doc_{i:03d}.txt", b"world", "text/plain")) for i in range(35, 65)]
+        st2 = client.post("/api/stage", data={"batch_id": bid}, files=chunk2)
+        assert st2.status_code == 200
+        assert len(st2.json()["files"]) == 65
+
+
