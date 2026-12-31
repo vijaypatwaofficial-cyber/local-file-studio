@@ -43,7 +43,7 @@ def _poll_job(client: TestClient, job_id: str, timeout: float = 10.0) -> dict:
 
 def test_health_and_offline_csp_headers(tmp_path):
     app = create_app(Settings(workspace_tmp=tmp_path))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         h = client.get("/api/health")
         assert h.status_code == 200
         body = h.json()
@@ -60,7 +60,7 @@ def test_health_and_offline_csp_headers(tmp_path):
 
 def test_full_stage_estimate_convert_chain_zip_and_cleanup(tmp_path):
     app = create_app(Settings(workspace_tmp=tmp_path))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         png_bytes = _make_png_bytes(550, 380)
         pptx_bytes = _make_pptx_bytes()
 
@@ -137,7 +137,7 @@ def test_full_stage_estimate_convert_chain_zip_and_cleanup(tmp_path):
 
 def test_corrupt_upload_surfaces_per_item_error_without_500(tmp_path):
     app = create_app(Settings(workspace_tmp=tmp_path))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         st = client.post(
             "/api/stage",
             files=[("files", ("broken.pdf", b"not-a-pdf", "application/pdf"))],
@@ -160,7 +160,7 @@ def test_api_rejects_traversal_batch_id_supports_file_delete_and_combined_pdf_es
     from app.engines.fonts import configure_fpdf_fonts
 
     app = create_app(Settings(workspace_tmp=tmp_path))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         bad = client.post(
             "/api/stage",
             data={"batch_id": "../evil"},
@@ -221,7 +221,7 @@ def test_api_lock_and_unlock_pdf_docx_and_vault_roundtrip(tmp_path):
     from app.engines.fonts import configure_fpdf_fonts
 
     app = create_app(Settings(workspace_tmp=tmp_path))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         pdf = FPDF()
         fam = configure_fpdf_fonts(pdf, "Lock API Test")
         pdf.add_page()
@@ -304,7 +304,7 @@ def test_api_convert_quality_pdf_dpi_and_partial_download(tmp_path):
     from app.engines.fonts import configure_fpdf_fonts
 
     app = create_app(Settings(workspace_tmp=tmp_path))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         png_bytes = _make_png_bytes(420, 300)
         pdf = FPDF()
         fam = configure_fpdf_fonts(pdf, "DPI check")
@@ -387,7 +387,7 @@ def test_api_compress_40kb_estimate_and_aggressive_rasterize_fallback(tmp_path):
     from app.engines.fonts import configure_fpdf_fonts
 
     app = create_app(Settings(workspace_tmp=tmp_path))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         # Build a ~62.5 KB 1-page PDF with heavy vector strokes so crisp text hits floor above 40 KB
         rng = random.Random(7)
         pdf = FPDF()
@@ -459,7 +459,7 @@ def test_api_inline_preview_staged_compare_zip_info_and_csp(tmp_path):
     from app.engines.fonts import configure_fpdf_fonts
 
     app = create_app(Settings(workspace_tmp=tmp_path))
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         root_csp = client.get("/").headers.get("content-security-policy", "")
         assert "frame-src 'self' blob:" in root_csp
         assert "frame-ancestors 'self'" in root_csp

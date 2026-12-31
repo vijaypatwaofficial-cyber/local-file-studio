@@ -36,5 +36,9 @@ def test_ui_assets_exist_and_contain_zero_external_urls():
     assert 'id="preview-body"' in html
     assert 'id="preview-save-link"' in html
     assert 'id="preview-close-btn"' in html
+    assert 'id="readability-indicator"' in html
+    assert 'id="strip-metadata"' in html
+    assert 'id="pdf-pages-organizer"' in html
+    assert 'id="pdf-thumb-grid"' in html
     assert '<select id="sec-lock-method"' not in html
     assert 'name="sec-lock-method"' in html

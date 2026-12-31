@@ -34,7 +34,11 @@ const state = {
   targetUnit: "mb",
   scope: "each_file",
   preserveCrispText: true,
+  stripMetadata: true,
   allowPngFallback: true,
+  pdfPages: [],
+  pdfPagesCustomized: false,
+  pdfPagesBatchKey: "",
   archiveOp: "zip", // zip | unzip
   archiveName: "bundle.zip",
   zipCompression: "deflate",
@@ -453,6 +457,15 @@ function mountCompressControls(hostEl) {
     scheduleEstimate(0);
   });
 
+  const stripEl = $("strip-metadata");
+  if (stripEl) {
+    stripEl.checked = state.stripMetadata;
+    stripEl.addEventListener("change", (e) => {
+      state.stripMetadata = e.target.checked;
+      scheduleEstimate(0);
+    });
+  }
+
   syncStrategyUI();
   syncTargetInputsFromBytes(state.targetBytes, true);
 }
@@ -790,8 +803,142 @@ function initPdfToolsPanel() {
     state.splitRanges = e.target.value;
   });
 
+  const resetBtn = $("pdf-pages-reset");
+  if (resetBtn) {
+    resetBtn.addEventListener("click", () => {
+      state.pdfPagesBatchKey = "";
+      state.pdfPagesCustomized = false;
+      renderPdfThumbOrganizer(true);
+    });
+  }
+
   syncOp();
   syncSplit();
+  renderPdfThumbOrganizer(false);
+}
+
+function _computePdfFilesKey() {
+  return state.files
+    .filter((f) => f.extension === "pdf" && !f.is_encrypted)
+    .map((f) => `${f.file_id}:${f.page_count || 0}`)
+    .join("|");
+}
+
+function renderPdfThumbOrganizer(forceReset = false) {
+  const wrap = $("pdf-pages-organizer");
+  const grid = $("pdf-thumb-grid");
+  const countEl = $("pdf-pages-count");
+  if (!wrap || !grid || !countEl) return;
+
+  const pdfFiles = state.files.filter((f) => f.extension === "pdf" && !f.is_encrypted && (f.page_count || 0) > 0);
+  if (!pdfFiles.length || !state.batchId) {
+    state.pdfPages = [];
+    state.pdfPagesCustomized = false;
+    state.pdfPagesBatchKey = "";
+    wrap.classList.add("hidden");
+    grid.innerHTML = "";
+    return;
+  }
+
+  const key = `${state.batchId}|${_computePdfFilesKey()}`;
+  if (forceReset || key !== state.pdfPagesBatchKey) {
+    state.pdfPagesBatchKey = key;
+    state.pdfPagesCustomized = false;
+    state.pdfPages = [];
+    const maxPreviewPages = 60;
+    for (const f of pdfFiles) {
+      const pCount = Math.min(f.page_count || 0, maxPreviewPages);
+      for (let idx = 0; idx < pCount; idx += 1) {
+        state.pdfPages.push({
+          uid: `${f.file_id}_${idx}`,
+          file_id: f.file_id,
+          filename: f.filename,
+          page_index: idx,
+          rotation: 0,
+        });
+      }
+    }
+  }
+
+  wrap.classList.remove("hidden");
+  countEl.textContent = `${state.pdfPages.length} page${state.pdfPages.length === 1 ? "" : "s"} selected`;
+  grid.innerHTML = "";
+
+  let dragFromIdx = null;
+  state.pdfPages.forEach((p, idx) => {
+    const card = document.createElement("div");
+    card.className = "pdf-thumb-card";
+    card.draggable = true;
+    card.title = `${p.filename} — Page ${p.page_index + 1} (drag to reorder)`;
+
+    card.addEventListener("dragstart", (e) => {
+      dragFromIdx = idx;
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+    });
+    card.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      card.classList.add("drag-over");
+    });
+    card.addEventListener("dragleave", () => card.classList.remove("drag-over"));
+    card.addEventListener("drop", (e) => {
+      e.preventDefault();
+      card.classList.remove("drag-over");
+      if (dragFromIdx === null || dragFromIdx === idx) return;
+      const moved = state.pdfPages.splice(dragFromIdx, 1)[0];
+      state.pdfPages.splice(idx, 0, moved);
+      state.pdfPagesCustomized = true;
+      dragFromIdx = null;
+      renderPdfThumbOrganizer(false);
+    });
+
+    const imgWrap = document.createElement("div");
+    imgWrap.className = "pdf-thumb-img-wrap";
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = `Page ${p.page_index + 1}`;
+    img.src = `/api/stage/${state.batchId}/files/${p.file_id}/pages/${p.page_index}/thumb`;
+    img.style.transform = `rotate(${p.rotation}deg)`;
+    imgWrap.appendChild(img);
+
+    const meta = document.createElement("div");
+    meta.className = "pdf-thumb-meta";
+    const label = document.createElement("span");
+    label.textContent = `P${p.page_index + 1}`;
+
+    const actions = document.createElement("div");
+    actions.className = "pdf-thumb-actions";
+
+    const rotBtn = document.createElement("button");
+    rotBtn.type = "button";
+    rotBtn.textContent = "↻";
+    rotBtn.title = "Rotate 90°";
+    rotBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      p.rotation = (p.rotation + 90) % 360;
+      state.pdfPagesCustomized = true;
+      img.style.transform = `rotate(${p.rotation}deg)`;
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.textContent = "✕";
+    delBtn.title = "Remove page";
+    delBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (state.pdfPages.length <= 1) {
+        toast("At least one page must remain selected", true);
+        return;
+      }
+      state.pdfPages.splice(idx, 1);
+      state.pdfPagesCustomized = true;
+      renderPdfThumbOrganizer(false);
+    });
+
+    actions.append(rotBtn, delBtn);
+    meta.append(label, actions);
+    card.append(imgWrap, meta);
+    grid.appendChild(card);
+  });
 }
 
 function initSecurityPanel() {
@@ -1008,6 +1155,43 @@ function feasibilityLabel(status, data = null) {
   return labels[status] || status;
 }
 
+function updateReadabilityIndicator(data = null) {
+  const el = $("readability-indicator");
+  if (!el) return;
+  const pdfFiles = state.files.filter((f) => f.extension === "pdf");
+  const show =
+    pdfFiles.length > 0 &&
+    needsEstimate() &&
+    state.compKind === "target";
+  if (!show) {
+    el.classList.add("hidden");
+    return;
+  }
+
+  const totalPages = Math.max(1, pdfFiles.reduce((acc, f) => acc + (f.page_count || 1), 0));
+  const bytesPerPage = state.targetBytes / totalPages;
+  const totalOrig = state.files.reduce((acc, f) => acc + f.size_bytes, 0);
+
+  el.classList.remove("hidden", "read-sharp", "read-balanced", "read-low");
+  if (totalOrig <= state.targetBytes || (state.preserveCrispText && (!data || data.overall_feasibility !== "below_floor"))) {
+    el.classList.add("read-sharp");
+    el.textContent = "Sharp text";
+    return;
+  }
+  if (!state.preserveCrispText && bytesPerPage <= 65 * 1024) {
+    el.classList.add("read-low");
+    el.textContent = "Low DPI — small text may blur";
+    return;
+  }
+  if (!state.preserveCrispText && bytesPerPage <= 150 * 1024) {
+    el.classList.add("read-balanced");
+    el.textContent = "Balanced";
+    return;
+  }
+  el.classList.add(state.preserveCrispText ? "read-balanced" : "read-sharp");
+  el.textContent = state.preserveCrispText ? "Balanced" : "Sharp text";
+}
+
 function renderEstimateBanner() {
   const banner = $("estimate-banner");
   const data = state.estimateSummary;
@@ -1024,6 +1208,7 @@ function renderEstimateBanner() {
   const rec = formatBytes(data.total_estimated_recommended_bytes);
   $("estimate-range-total").textContent = low === rec ? rec : `${low} – ${rec}`;
   $("estimate-summary-hint").textContent = data.summary_hint;
+  updateReadabilityIndicator(data);
 
   const actionEl = $("estimate-raster-action");
   if (actionEl) {
@@ -1543,6 +1728,7 @@ async function runAggressiveRasterize(jobId, item) {
     target_bytes: requestedTarget,
     scope: "each_file",
     preserve_crisp_text: false,
+    strip_metadata: state.stripMetadata,
     allow_image_format_fallback: state.allowPngFallback,
   });
 }
@@ -1604,11 +1790,23 @@ async function startBatchJob() {
     target_bytes: useCompress && state.compKind === "target" ? state.targetBytes : null,
     scope: state.mode === "compress" ? state.scope : "each_file",
     preserve_crisp_text: state.preserveCrispText,
+    strip_metadata: state.stripMetadata,
     allow_image_format_fallback: state.allowPngFallback,
     zip_compression: state.zipCompression,
     archive_name: state.archiveName || "bundle.zip",
     split_mode: state.splitMode,
     split_ranges: state.splitRanges || null,
+    page_plan:
+      state.mode === "pdf_tools" &&
+      state.pdfOp === "merge_pdf" &&
+      state.pdfPagesCustomized &&
+      state.pdfPages.length > 0
+        ? state.pdfPages.map((p) => ({
+            file_id: p.file_id,
+            page_index: p.page_index,
+            rotation: p.rotation,
+          }))
+        : null,
     password: secPassword,
     lock_method: state.lockMethod,
     pdf_allow_print: state.pdfAllowPrint,
@@ -1723,8 +1921,9 @@ function renderPreviewFallback(body, outName, downloadUrl, message) {
 
 function renderImageComparison(body, { afterUrl, beforeUrl, originalBytes, outputBytes, savedPercent }) {
   body.innerHTML = "";
-  let viewMode = beforeUrl ? "split" : "after"; // split | before | after
+  let viewMode = beforeUrl ? "slider" : "after"; // slider | split | before | after
   let zoomMode = "fit"; // fit | actual
+  let splitPct = 50;
 
   const toolbar = document.createElement("div");
   toolbar.className = "preview-img-toolbar";
@@ -1735,9 +1934,10 @@ function renderImageComparison(body, { afterUrl, beforeUrl, originalBytes, outpu
     const viewSeg = document.createElement("div");
     viewSeg.className = "preview-seg";
     [
-      ["split", "Before vs. After"],
-      ["before", "Before (Original)"],
-      ["after", "After (Compressed)"],
+      ["slider", "Split Slider"],
+      ["split", "Side by Side"],
+      ["before", "Before"],
+      ["after", "After"],
     ].forEach(([modeId, label]) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -1810,21 +2010,78 @@ function renderImageComparison(body, { afterUrl, beforeUrl, originalBytes, outpu
     return pane;
   };
 
-  const beforePane = beforeUrl ? makePane("Before · Original", formatBytes(originalBytes), beforeUrl) : null;
   const pctStr = savedPercent > 0 ? ` (-${savedPercent}%)` : "";
+  const makeSplitSlider = () => {
+    const wrap = document.createElement("div");
+    wrap.className = "compare-split-wrap";
+    const frame = document.createElement("div");
+    frame.className = "compare-split-frame";
+
+    const beforeImg = document.createElement("img");
+    beforeImg.alt = "Before original image";
+    beforeImg.src = beforeUrl;
+
+    const afterLayer = document.createElement("div");
+    afterLayer.className = "compare-after-layer";
+    const afterImg = document.createElement("img");
+    afterImg.alt = "After compressed image";
+    afterImg.src = afterUrl;
+    afterLayer.appendChild(afterImg);
+
+    const divider = document.createElement("div");
+    divider.className = "compare-divider";
+    const handle = document.createElement("div");
+    handle.className = "compare-handle";
+    handle.textContent = "⇆";
+    divider.appendChild(handle);
+
+    const leftTag = document.createElement("span");
+    leftTag.className = "compare-corner-tag left";
+    leftTag.textContent = `Before · ${formatBytes(originalBytes)}`;
+
+    const rightTag = document.createElement("span");
+    rightTag.className = "compare-corner-tag right";
+    rightTag.textContent = `After · ${formatBytes(outputBytes)}${pctStr}`;
+
+    const range = document.createElement("input");
+    range.type = "range";
+    range.min = "0";
+    range.max = "100";
+    range.value = String(splitPct);
+    range.className = "compare-range-input";
+    range.setAttribute("aria-label", "Before and after comparison slider");
+
+    const syncSplit = (val) => {
+      splitPct = Math.min(100, Math.max(0, Number(val)));
+      afterLayer.style.clipPath = `inset(0 0 0 ${splitPct}%)`;
+      divider.style.left = `${splitPct}%`;
+    };
+    range.addEventListener("input", () => syncSplit(range.value));
+    syncSplit(splitPct);
+
+    frame.append(beforeImg, afterLayer, leftTag, rightTag, divider, range);
+    wrap.appendChild(frame);
+    return wrap;
+  };
+
+  const beforePane = beforeUrl ? makePane("Before · Original", formatBytes(originalBytes), beforeUrl) : null;
   const afterPane = makePane("After · Output", `${formatBytes(outputBytes)}${pctStr}`, afterUrl);
+  const sliderView = beforeUrl ? makeSplitSlider() : null;
 
   function applyStageLayout() {
-    stage.classList.toggle("mode-split", viewMode === "split" && Boolean(beforePane));
-    stage.classList.toggle("mode-single", !(viewMode === "split" && Boolean(beforePane)));
+    const isSideBySide = viewMode === "split" && Boolean(beforePane);
+    stage.classList.toggle("mode-split", isSideBySide);
+    stage.classList.toggle("mode-single", !isSideBySide);
     stage.classList.toggle("zoom-actual", zoomMode === "actual");
     stage.innerHTML = "";
-    if (viewMode === "split" && beforePane) {
+    if (viewMode === "slider" && sliderView) {
+      stage.appendChild(sliderView);
+    } else if (isSideBySide) {
       stage.append(beforePane, afterPane);
     } else if (viewMode === "before" && beforePane) {
-      stage.append(beforePane);
+      stage.appendChild(beforePane);
     } else {
-      stage.append(afterPane);
+      stage.appendChild(afterPane);
     }
   }
 
@@ -2027,6 +2284,7 @@ function switchMode(mode) {
 
 function renderAll() {
   if (state.mode === "convert") updateConvertVisuals();
+  if (state.mode === "pdf_tools") renderPdfThumbOrganizer(false);
   renderQueue();
   updateRunButtons();
 }
@@ -2099,6 +2357,29 @@ function bindGlobalEvents() {
 
   $("run-batch-btn").addEventListener("click", startBatchJob);
   $("mobile-run-btn").addEventListener("click", startBatchJob);
+
+  // Global Ctrl+V clipboard paste support for screenshots and images
+  document.addEventListener("paste", (e) => {
+    const items = e.clipboardData?.items;
+    if (!items || !items.length) return;
+    const pastedFiles = [];
+    for (const item of items) {
+      if (item.kind !== "file") continue;
+      const file = item.getAsFile();
+      if (!file) continue;
+      if (!file.name || file.name === "image.png") {
+        const ext = (file.type || "image/png").split("/")[1]?.replace("jpeg", "jpg") || "png";
+        const renamed = new File([file], `clipboard_${Date.now()}.${ext}`, { type: file.type || "image/png" });
+        pastedFiles.push(renamed);
+      } else {
+        pastedFiles.push(file);
+      }
+    }
+    if (pastedFiles.length) {
+      e.preventDefault();
+      stageFiles(pastedFiles);
+    }
+  });
 }
 
 initTheme();

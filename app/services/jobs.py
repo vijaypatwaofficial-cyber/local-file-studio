@@ -16,7 +16,15 @@ from app.engines.archives import create_zip, safe_extract_zip
 from app.engines.estimator import allocate_batch_budgets
 from app.engines.images import IMAGE_EXTENSIONS, compress_image, convert_image, images_to_pdf
 from app.engines.office_docs import compress_ooxml_media, convert_document
-from app.engines.pdf_engine import compress_pdf, inspect_pdf, merge_pdfs, pdf_to_docx, pdf_to_txt, split_pdf
+from app.engines.pdf_engine import (
+    build_pdf_from_page_plan,
+    compress_pdf,
+    inspect_pdf,
+    merge_pdfs,
+    pdf_to_docx,
+    pdf_to_txt,
+    split_pdf,
+)
 from app.engines.pdf_raster import pdf_to_images
 from app.engines.security import (
     is_vault_file,
@@ -115,6 +123,7 @@ class JobManager:
             preserve_crisp_text=req.preserve_crisp_text,
             min_dpi=self.settings.min_dpi,
             min_quality=self.settings.min_quality,
+            strip_metadata=req.strip_metadata,
         )
         warns = [res.warning] if res.warning else []
         details = {
@@ -153,13 +162,13 @@ class JobManager:
                 details.update(c_det)
                 return final_pdf, f"{stem}.pdf", warnings, details
             out_img = work_dir / f"{stem}.{tgt}"
-            convert_image(src, out_img, tgt, quality=req.convert_quality)
+            convert_image(src, out_img, tgt, quality=req.convert_quality, strip_metadata=req.strip_metadata)
             return out_img, f"{stem}.{tgt}", warnings, details
 
         if ext == "pdf":
             if tgt in {"png", "jpg", "jpeg", "webp"}:
                 img_dir = work_dir / f"pages_{rec.info.file_id}"
-                imgs = pdf_to_images(src, img_dir, fmt=tgt, dpi=req.pdf_dpi)
+                imgs = pdf_to_images(src, img_dir, fmt=tgt, dpi=req.pdf_dpi, max_pages=self.settings.max_pdf_pages)
                 if len(imgs) == 1:
                     out_name = f"{stem}.{ 'jpg' if tgt == 'jpeg' else tgt }"
                     return imgs[0], out_name, warnings, details
@@ -212,6 +221,7 @@ class JobManager:
                 target_bytes=item_target_bytes,
                 allow_image_format_fallback=req.allow_image_format_fallback,
                 min_quality=self.settings.min_quality,
+                strip_metadata=req.strip_metadata,
             )
             out_ext = res.converted_format or ext
             warns = [res.warning] if res.warning else []
@@ -237,6 +247,7 @@ class JobManager:
                 preserve_crisp_text=req.preserve_crisp_text,
                 min_dpi=self.settings.min_dpi,
                 min_quality=self.settings.min_quality,
+                strip_metadata=req.strip_metadata,
             )
             warns = [res.warning] if res.warning else []
             return (
@@ -450,7 +461,16 @@ class JobManager:
                     job.items[0].progress = 25
                 try:
                     raw_merged = job.out_dir / "merged.pdf"
-                    merge_pdfs([r.path for r in records], raw_merged)
+                    if req.page_plan:
+                        by_id = {r.info.file_id: r.path for r in records}
+                        specs = []
+                        for pspec in req.page_plan:
+                            if pspec.file_id not in by_id:
+                                raise ValueError(f"Unknown PDF file in page plan: {pspec.file_id}")
+                            specs.append((by_id[pspec.file_id], pspec.page_index, pspec.rotation))
+                        build_pdf_from_page_plan(specs, raw_merged, strip_metadata=req.strip_metadata)
+                    else:
+                        merge_pdfs([r.path for r in records], raw_merged)
                     final_pdf, warns, details = self._maybe_compress_generated_pdf(raw_merged, job.out_dir, req)
                     fid = self._register_output(job, final_pdf, "merged.pdf")
                     out_size = final_pdf.stat().st_size

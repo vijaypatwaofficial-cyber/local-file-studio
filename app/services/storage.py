@@ -58,6 +58,10 @@ class StagedBatch:
         )
 
 
+class UploadLimitError(ValueError):
+    """Raised when an upload exceeds configured per-file, batch, or workspace limits."""
+
+
 def _classify_kind(ext: str) -> str:
     low = ext.lower()
     if f".{low}" in IMAGE_EXTENSIONS:
@@ -189,15 +193,20 @@ class StorageManager:
             metadata_note=note,
         )
 
-    def stage_files(
-        self,
-        files: list[tuple[str, bytes]],
-        batch_id: str | None = None,
-    ) -> StagedBatch:
-        """Write uploaded byte payloads safely into a staging directory and inspect metadata."""
-        if not files:
-            raise ValueError("No files supplied to stage")
+    def _unique_candidate_name(self, batch: StagedBatch, existing_extra: list[StagedFileRecord], raw_name: str) -> str:
+        safe_name = self.sanitize_filename(raw_name)
+        stem = Path(safe_name).stem
+        suffix = Path(safe_name).suffix
+        with self._lock:
+            existing_names = {r.info.filename for r in batch.files} | {r.info.filename for r in existing_extra}
+            candidate = safe_name
+            idx = 1
+            while candidate in existing_names:
+                candidate = f"{stem}_{idx}{suffix}"
+                idx += 1
+        return candidate
 
+    def prepare_batch_for_staging(self, batch_id: str | None = None) -> StagedBatch:
         with self._lock:
             bid = self.validate_id(batch_id, "batch_id") if batch_id is not None else uuid.uuid4().hex[:12]
             batch = self._batches.get(bid)
@@ -207,23 +216,102 @@ class StorageManager:
                 batch = StagedBatch(batch_id=bid, root_dir=sdir, created_at=time.time())
                 self._batches[bid] = batch
             self._active_staging_batches.add(bid)
+            return batch
 
+    def finish_staging_batch(self, batch_id: str) -> None:
+        with self._lock:
+            self._active_staging_batches.discard(batch_id)
+
+    async def stage_streamed_uploads(
+        self,
+        uploads: list[Any],
+        batch_id: str | None = None,
+        chunk_size: int = 1024 * 1024,
+    ) -> StagedBatch:
+        """Stream uploaded files directly to disk while enforcing size, count, and disk quotas."""
+        if not uploads:
+            raise ValueError("No files supplied to stage")
+
+        batch = self.prepare_batch_for_staging(batch_id)
         try:
+            with self._lock:
+                current_count = len(batch.files)
+            if current_count + len(uploads) > self.settings.max_files_per_batch:
+                raise UploadLimitError(
+                    f"Batch exceeds the maximum of {self.settings.max_files_per_batch} files per batch."
+                )
+
+            workspace_used = self.disk_usage_bytes()
+            new_records: list[StagedFileRecord] = []
+            written_paths: list[Path] = []
+            try:
+                for up in uploads:
+                    raw_name = up.filename or "file"
+                    candidate = self._unique_candidate_name(batch, new_records, raw_name)
+                    fid = uuid.uuid4().hex[:10]
+                    disk_path = batch.root_dir / f"{fid}_{candidate}"
+                    written_paths.append(disk_path)
+                    file_bytes = 0
+                    with open(disk_path, "wb") as out_fh:
+                        while True:
+                            chunk = await up.read(chunk_size)
+                            if not chunk:
+                                break
+                            file_bytes += len(chunk)
+                            if file_bytes > self.settings.max_upload_file_bytes:
+                                raise UploadLimitError(
+                                    f"File '{candidate}' exceeds the {self.settings.max_upload_file_bytes // (1024 * 1024)} MB per-file limit."
+                                )
+                            workspace_used += len(chunk)
+                            if workspace_used > self.settings.max_total_workspace_bytes:
+                                raise UploadLimitError(
+                                    "Local temporary workspace quota exceeded. Clear completed files or Temp Storage."
+                                )
+                            out_fh.write(chunk)
+                    info = self._inspect_staged_file(fid, candidate, disk_path)
+                    new_records.append(StagedFileRecord(info=info, path=disk_path))
+            except Exception:
+                for p in written_paths:
+                    p.unlink(missing_ok=True)
+                raise
+
+            with self._lock:
+                batch.files.extend(new_records)
+                batch.created_at = time.time()
+                return batch
+        finally:
+            self.finish_staging_batch(batch.batch_id)
+
+    def stage_files(
+        self,
+        files: list[tuple[str, bytes]],
+        batch_id: str | None = None,
+    ) -> StagedBatch:
+        """Write uploaded byte payloads safely into a staging directory and inspect metadata."""
+        if not files:
+            raise ValueError("No files supplied to stage")
+
+        batch = self.prepare_batch_for_staging(batch_id)
+        try:
+            with self._lock:
+                current_count = len(batch.files)
+            if current_count + len(files) > self.settings.max_files_per_batch:
+                raise UploadLimitError(
+                    f"Batch exceeds the maximum of {self.settings.max_files_per_batch} files per batch."
+                )
+
+            workspace_used = self.disk_usage_bytes()
             new_records: list[StagedFileRecord] = []
             for raw_name, content in files:
                 if len(content) > self.settings.max_upload_file_bytes:
-                    raise ValueError(f"File '{raw_name}' exceeds max configured file limit.")
-                safe_name = self.sanitize_filename(raw_name)
-                stem = Path(safe_name).stem
-                suffix = Path(safe_name).suffix
+                    raise UploadLimitError(
+                        f"File '{self.sanitize_filename(raw_name)}' exceeds max configured file limit."
+                    )
+                workspace_used += len(content)
+                if workspace_used > self.settings.max_total_workspace_bytes:
+                    raise UploadLimitError("Local temporary workspace quota exceeded.")
+                candidate = self._unique_candidate_name(batch, new_records, raw_name)
                 fid = uuid.uuid4().hex[:10]
-                with self._lock:
-                    existing_names = {r.info.filename for r in batch.files} | {r.info.filename for r in new_records}
-                    candidate = safe_name
-                    idx = 1
-                    while candidate in existing_names:
-                        candidate = f"{stem}_{idx}{suffix}"
-                        idx += 1
                 disk_path = batch.root_dir / f"{fid}_{candidate}"
                 disk_path.write_bytes(content)
                 info = self._inspect_staged_file(fid, candidate, disk_path)
@@ -234,8 +322,7 @@ class StorageManager:
                 batch.created_at = time.time()
                 return batch
         finally:
-            with self._lock:
-                self._active_staging_batches.discard(bid)
+            self.finish_staging_batch(batch.batch_id)
 
     def stage_existing_file(
         self,
@@ -245,7 +332,7 @@ class StorageManager:
     ) -> StagedBatch:
         """Copy an existing server-side output file into staging without re-upload."""
         if not src_path.exists():
-            raise FileNotFoundError(f"Output file missing: {src_path}")
+            raise FileNotFoundError("Output file is no longer available.")
         return self.stage_files([(filename, src_path.read_bytes())], batch_id=batch_id)
 
     def get_batch(self, batch_id: str) -> StagedBatch:

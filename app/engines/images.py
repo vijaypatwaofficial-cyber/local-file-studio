@@ -11,6 +11,9 @@ from typing import Any
 from fpdf import FPDF
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+MAX_IMAGE_PIXELS = 100_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".tif"}
 
 _FORMAT_ALIASES = {
@@ -58,19 +61,36 @@ def _normalize_format(fmt: str) -> tuple[str, str]:
 def _open_image_transposed(path: Path) -> tuple[Image.Image, dict[str, Any]]:
     try:
         with Image.open(path) as raw:
+            if (raw.width * raw.height) > MAX_IMAGE_PIXELS:
+                raise ValueError(f"Image '{path.name}' exceeds the 100M pixel safety limit.")
             raw_fmt = (raw.format or path.suffix.lstrip(".")).upper()
-            exif_orientation = raw.getexif().get(274)
+            raw_exif = raw.getexif()
+            exif_orientation = raw_exif.get(274)
+            icc_profile = raw.info.get("icc_profile")
             transposed = ImageOps.exif_transpose(raw)
             transposed.load()
+            kept_exif: bytes | None = None
+            try:
+                if raw_exif:
+                    raw_exif[274] = 1
+                    kept_exif = raw_exif.tobytes()
+            except Exception:
+                kept_exif = None
             meta = {
                 "width": transposed.width,
                 "height": transposed.height,
                 "format": raw_fmt,
                 "has_alpha": "A" in transposed.getbands() or "transparency" in transposed.info,
                 "exif_orientation": exif_orientation,
+                "exif_bytes": kept_exif,
+                "icc_profile": icc_profile,
             }
             return transposed.copy(), meta
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
+    except Image.DecompressionBombError as exc:
+        raise ValueError(f"Image '{path.name}' exceeds the 100M pixel safety limit.") from exc
+    except ValueError:
+        raise
+    except (UnidentifiedImageError, OSError) as exc:
         raise ValueError(f"Invalid or unsupported image: {path.name}") from exc
 
 
@@ -99,7 +119,15 @@ def _prepare_for_pil_format(img: Image.Image, pil_format: str) -> Image.Image:
     return img
 
 
-def _encode_bytes(img: Image.Image, pil_format: str, quality: int | None = None, palette_quantize: bool = False) -> bytes:
+def _encode_bytes(
+    img: Image.Image,
+    pil_format: str,
+    quality: int | None = None,
+    palette_quantize: bool = False,
+    strip_metadata: bool = True,
+    exif_bytes: bytes | None = None,
+    icc_profile: bytes | None = None,
+) -> bytes:
     prepared = _prepare_for_pil_format(img, pil_format)
     buf = io.BytesIO()
     kwargs: dict[str, Any] = {}
@@ -119,16 +147,35 @@ def _encode_bytes(img: Image.Image, pil_format: str, quality: int | None = None,
     elif pil_format == "TIFF":
         kwargs["compression"] = "tiff_deflate"
 
+    if not strip_metadata:
+        if exif_bytes and pil_format in {"JPEG", "WEBP", "TIFF"}:
+            kwargs["exif"] = exif_bytes
+        if icc_profile and pil_format in {"JPEG", "PNG", "WEBP", "TIFF"}:
+            kwargs["icc_profile"] = icc_profile
+
     prepared.save(buf, format=pil_format, **kwargs)
     return buf.getvalue()
 
 
-def convert_image(src: Path, dst: Path, target_format: str, quality: int | None = None) -> Path:
+def convert_image(
+    src: Path,
+    dst: Path,
+    target_format: str,
+    quality: int | None = None,
+    strip_metadata: bool = True,
+) -> Path:
     """Convert an image file cleanly to target_format at dst."""
     _, pil_format = _normalize_format(target_format)
-    img, _ = _open_image_transposed(src)
+    img, meta = _open_image_transposed(src)
     try:
-        data = _encode_bytes(img, pil_format, quality=quality)
+        data = _encode_bytes(
+            img,
+            pil_format,
+            quality=quality,
+            strip_metadata=strip_metadata,
+            exif_bytes=meta.get("exif_bytes"),
+            icc_profile=meta.get("icc_profile"),
+        )
     finally:
         img.close()
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -207,9 +254,19 @@ def _binary_search_lossy(
     target_bytes: int,
     min_quality: int,
     max_quality: int = 95,
+    strip_metadata: bool = True,
+    exif_bytes: bytes | None = None,
+    icc_profile: bytes | None = None,
 ) -> tuple[bytes, int, bool]:
     """Binary-search quality inside [min_quality, max_quality] to stay <= target_bytes."""
-    low_data = _encode_bytes(img, pil_format, quality=min_quality)
+    low_data = _encode_bytes(
+        img,
+        pil_format,
+        quality=min_quality,
+        strip_metadata=strip_metadata,
+        exif_bytes=exif_bytes,
+        icc_profile=icc_profile,
+    )
     if len(low_data) > target_bytes:
         return low_data, min_quality, False
 
@@ -222,7 +279,14 @@ def _binary_search_lossy(
         if lo > hi:
             break
         mid = (lo + hi) // 2
-        candidate = _encode_bytes(img, pil_format, quality=mid)
+        candidate = _encode_bytes(
+            img,
+            pil_format,
+            quality=mid,
+            strip_metadata=strip_metadata,
+            exif_bytes=exif_bytes,
+            icc_profile=icc_profile,
+        )
         if len(candidate) <= target_bytes:
             best_data = candidate
             best_q = mid
@@ -237,9 +301,20 @@ def _compress_lossy_to_target(
     pil_format: str,
     target_bytes: int,
     min_quality: int,
+    strip_metadata: bool = True,
+    exif_bytes: bytes | None = None,
+    icc_profile: bytes | None = None,
 ) -> tuple[bytes, int, float, bool]:
     """Binary-search quality and progressively downscale to hit target_bytes."""
-    best_data, best_q, hit = _binary_search_lossy(img, pil_format, target_bytes, min_quality)
+    best_data, best_q, hit = _binary_search_lossy(
+        img,
+        pil_format,
+        target_bytes,
+        min_quality,
+        strip_metadata=strip_metadata,
+        exif_bytes=exif_bytes,
+        icc_profile=icc_profile,
+    )
     best_scale = 1.0
     if hit:
         return best_data, best_q, best_scale, True
@@ -247,7 +322,14 @@ def _compress_lossy_to_target(
         scaled = _scale_image(img, scale)
         floor_q = min_quality if scale >= 0.3 else min(min_quality, 14)
         cand_data, cand_q, cand_hit = _binary_search_lossy(
-            scaled, pil_format, target_bytes, floor_q, max_quality=92
+            scaled,
+            pil_format,
+            target_bytes,
+            floor_q,
+            max_quality=92,
+            strip_metadata=strip_metadata,
+            exif_bytes=exif_bytes,
+            icc_profile=icc_profile,
         )
         if len(cand_data) < len(best_data):
             best_data, best_q, best_scale = cand_data, cand_q, scale
@@ -263,12 +345,15 @@ def compress_image(
     target_bytes: int | None = None,
     allow_image_format_fallback: bool = False,
     min_quality: int = 20,
+    strip_metadata: bool = True,
 ) -> ImageCompressionResult:
     """Compress an image via preset or Target-MB binary-search auto-tuner."""
     original_bytes = src.stat().st_size
     ext, pil_format = _normalize_format(src.suffix)
 
-    img, _ = _open_image_transposed(src)
+    img, meta = _open_image_transposed(src)
+    exif_b = meta.get("exif_bytes")
+    icc_b = meta.get("icc_profile")
     try:
         if target_bytes is not None and original_bytes <= target_bytes:
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -296,6 +381,9 @@ def compress_image(
                 pil_format,
                 quality=q,
                 palette_quantize=(pil_format == "PNG" and preset_key in {"medium", "high"}),
+                strip_metadata=strip_metadata,
+                exif_bytes=exif_b,
+                icc_profile=icc_b,
             )
             warning = None
             if len(data) >= original_bytes and scale == 1.0:
@@ -327,7 +415,13 @@ def compress_image(
         # Target-bytes auto-tuner
         if pil_format in {"JPEG", "WEBP"}:
             best_data, best_q, best_scale, hit = _compress_lossy_to_target(
-                img, pil_format, target_bytes, min_quality
+                img,
+                pil_format,
+                target_bytes,
+                min_quality,
+                strip_metadata=strip_metadata,
+                exif_bytes=exif_b,
+                icc_profile=icc_b,
             )
             warning = None if hit else f"Reached readability floor (quality={best_q}, scale={int(best_scale*100)}%)."
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -362,7 +456,13 @@ def compress_image(
         if not hit and allow_image_format_fallback:
             fallback_ext, fallback_pil = ("webp", "WEBP")
             best_data, best_q, best_scale, hit = _compress_lossy_to_target(
-                img, fallback_pil, target_bytes, min_quality
+                img,
+                fallback_pil,
+                target_bytes,
+                min_quality,
+                strip_metadata=strip_metadata,
+                exif_bytes=exif_b,
+                icc_profile=icc_b,
             )
             out_dst = dst.with_suffix(f".{fallback_ext}")
             out_dst.parent.mkdir(parents=True, exist_ok=True)

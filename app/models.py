@@ -127,6 +127,14 @@ class EstimateResponse(BaseModel):
     summary_hint: str
 
 
+class PdfPageSpec(BaseModel):
+    """One page entry for visual PDF reorder/rotate/delete operations."""
+
+    file_id: str
+    page_index: int = Field(ge=0)
+    rotation: int = Field(default=0)
+
+
 class JobCreateRequest(BaseModel):
     """Start a batch conversion, compression, archive, or PDF job."""
 
@@ -142,11 +150,13 @@ class JobCreateRequest(BaseModel):
     target_bytes: int | None = Field(default=None, gt=0)
     scope: TargetScope = TargetScope.EACH_FILE
     preserve_crisp_text: bool = True
+    strip_metadata: bool = True
     allow_image_format_fallback: bool = False
     zip_compression: str = "deflate"
     archive_name: str = "bundle.zip"
     split_mode: str = "burst"
     split_ranges: str | None = None
+    page_plan: list[PdfPageSpec] | None = None
     password: str | None = None
     lock_method: str = "auto"
     pdf_allow_print: bool = True

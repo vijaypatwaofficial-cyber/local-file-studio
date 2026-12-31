@@ -210,42 +210,74 @@ def _normalize_embedded_pil(img: Image.Image) -> Image.Image:
     return img.convert("RGB")
 
 
-def _strip_pdf_overhead(writer: PdfWriter) -> None:
-    """Strip annotations, thumbnails, metadata, and apply max stream/object deflate."""
+def _strip_pdf_overhead(writer: PdfWriter, strip_metadata: bool = True) -> None:
+    """Strip annotations/thumbnails/metadata when enabled and apply max stream/object deflate."""
     for page in writer.pages:
-        for key in ("/Annots", "/Thumb", "/Metadata", "/PieceInfo"):
-            page.pop(key, None)
+        if strip_metadata:
+            for key in ("/Annots", "/Thumb", "/Metadata", "/PieceInfo"):
+                page.pop(key, None)
         try:
             page.compress_content_streams(level=9)
         except Exception:
             pass
-    root_obj = getattr(writer, "_root_object", None)
-    if root_obj is not None:
-        for key in ("/Metadata", "/PieceInfo", "/StructTreeRoot", "/SpiderInfo"):
-            try:
-                root_obj.pop(key, None)
-            except Exception:
-                pass
-    writer.add_metadata({})
+    if strip_metadata:
+        root_obj = getattr(writer, "_root_object", None)
+        if root_obj is not None:
+            for key in ("/Metadata", "/PieceInfo", "/StructTreeRoot", "/SpiderInfo"):
+                try:
+                    root_obj.pop(key, None)
+                except Exception:
+                    pass
+        writer.add_metadata({})
     try:
         writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=True)
     except Exception:
         pass
 
 
-def _writer_to_bytes(writer: PdfWriter) -> bytes:
-    _strip_pdf_overhead(writer)
+def _writer_to_bytes(writer: PdfWriter, strip_metadata: bool = True) -> bytes:
+    _strip_pdf_overhead(writer, strip_metadata=strip_metadata)
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
 
 
-def _tier1_lossless_bytes(src_bytes: bytes) -> bytes:
+def _tier1_lossless_bytes(src_bytes: bytes, strip_metadata: bool = True) -> bytes:
     reader = PdfReader(io.BytesIO(src_bytes))
     writer = PdfWriter()
+    if not strip_metadata and reader.metadata:
+        try:
+            writer.add_metadata({str(k): str(v) for k, v in reader.metadata.items() if v is not None})
+        except Exception:
+            pass
     for page in reader.pages:
         writer.add_page(page)
-    return _writer_to_bytes(writer)
+    return _writer_to_bytes(writer, strip_metadata=strip_metadata)
+
+
+def build_pdf_from_page_plan(
+    page_specs: list[tuple[Path, int, int]],
+    dst: Path,
+    strip_metadata: bool = True,
+) -> Path:
+    """Build a PDF from ordered (source_pdf_path, 0-based page_index, rotation_deg) entries."""
+    if not page_specs:
+        raise ValueError("No pages selected for output PDF")
+    readers: dict[Path, PdfReader] = {}
+    writer = PdfWriter()
+    for src_path, page_idx, rotation in page_specs:
+        if src_path not in readers:
+            readers[src_path] = _open_pdf_reader(src_path)
+        reader = readers[src_path]
+        if page_idx < 0 or page_idx >= len(reader.pages):
+            raise ValueError(f"Page {page_idx + 1} is out of bounds for '{src_path.name}'")
+        added = writer.add_page(reader.pages[page_idx])
+        rot = int(rotation) % 360
+        if rot:
+            added.rotate(rot)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(_writer_to_bytes(writer, strip_metadata=strip_metadata))
+    return dst
 
 
 def _compute_target_dimensions(
@@ -288,9 +320,15 @@ def _tier2_recompress_bytes(
     max_edge: int | None = None,
     target_dpi: int | None = None,
     grayscale: bool = False,
+    strip_metadata: bool = True,
 ) -> bytes:
     reader = PdfReader(io.BytesIO(src_bytes))
     writer = PdfWriter()
+    if not strip_metadata and reader.metadata:
+        try:
+            writer.add_metadata({str(k): str(v) for k, v in reader.metadata.items() if v is not None})
+        except Exception:
+            pass
     for page in reader.pages:
         writer.add_page(page)
 
@@ -329,7 +367,7 @@ def _tier2_recompress_bytes(
             except Exception:
                 continue
 
-    return _writer_to_bytes(writer)
+    return _writer_to_bytes(writer, strip_metadata=strip_metadata)
 
 
 def _assemble_raster_pdf_bytes(
@@ -439,6 +477,7 @@ def compress_pdf(
     preserve_crisp_text: bool = True,
     min_dpi: int = 72,
     min_quality: int = 20,
+    strip_metadata: bool = True,
 ) -> PdfCompressionResult:
     """Compress a PDF using 3-tier lossless, embedded-image, and optional raster passes."""
     reader = _open_pdf_reader(src)
@@ -457,7 +496,7 @@ def compress_pdf(
             already_under_target=True,
         )
 
-    tier1 = _tier1_lossless_bytes(src_bytes)
+    tier1 = _tier1_lossless_bytes(src_bytes, strip_metadata=strip_metadata)
     best_data = tier1 if len(tier1) < original_bytes else src_bytes
     best_tier = 1 if len(tier1) < original_bytes else 0
 
@@ -471,7 +510,9 @@ def compress_pdf(
         if preset_key not in preset_map:
             raise ValueError(f"Unsupported compression preset: {preset}")
         q, max_edge = preset_map[preset_key]
-        tier2 = _tier2_recompress_bytes(src_bytes, quality=q, scale=1.0, max_edge=max_edge)
+        tier2 = _tier2_recompress_bytes(
+            src_bytes, quality=q, scale=1.0, max_edge=max_edge, strip_metadata=strip_metadata
+        )
         if len(tier2) < len(best_data):
             best_data = tier2
             best_tier = 2
@@ -531,7 +572,12 @@ def compress_pdf(
         ]
         for target_dpi, scale, gray in pass2_configs:
             low_t2 = _tier2_recompress_bytes(
-                src_bytes, quality=min_quality, target_dpi=target_dpi, scale=scale, grayscale=gray
+                src_bytes,
+                quality=min_quality,
+                target_dpi=target_dpi,
+                scale=scale,
+                grayscale=gray,
+                strip_metadata=strip_metadata,
             )
             if len(low_t2) < len(best_data):
                 best_data = low_t2
@@ -544,7 +590,12 @@ def compress_pdf(
                         break
                     mid = (lo + hi) // 2
                     probe = _tier2_recompress_bytes(
-                        src_bytes, quality=mid, target_dpi=target_dpi, scale=scale, grayscale=gray
+                        src_bytes,
+                        quality=mid,
+                        target_dpi=target_dpi,
+                        scale=scale,
+                        grayscale=gray,
+                        strip_metadata=strip_metadata,
                     )
                     if len(probe) <= target_bytes:
                         cand_best = probe

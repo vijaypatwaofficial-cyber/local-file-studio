@@ -3,6 +3,8 @@ from pathlib import Path
 
 def test_desktop_and_termux_launchers_and_readme_exist():
     required = [
+        Path("install.ps1"),
+        Path("install_mobile.sh"),
         Path("scripts/start.ps1"),
         Path("scripts/start.bat"),
         Path("scripts/start.sh"),

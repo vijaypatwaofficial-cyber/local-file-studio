@@ -8,16 +8,17 @@ from contextlib import asynccontextmanager
 import mimetypes
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
 from app.config import Settings, get_settings
 from app.engines.archives import inspect_zip
 from app.engines.estimator import allocate_batch_budgets, estimate_file
-from app.engines.pdf_raster import detect_raster_backend
+from app.engines.pdf_raster import detect_raster_backend, render_pdf_page_thumbnail
 from app.models import (
     CleanupResponse,
     EstimateItemResult,
@@ -32,7 +33,7 @@ from app.models import (
     TargetScope,
 )
 from app.services.jobs import JobManager
-from app.services.storage import SUPPORTED_TARGETS_BY_EXT, StorageManager
+from app.services.storage import SUPPORTED_TARGETS_BY_EXT, StorageManager, UploadLimitError
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -70,8 +71,31 @@ _INLINE_MEDIA_TYPES: dict[str, str] = {
 }
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_STATE_CHANGING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _extract_host_name(raw_host: str | None) -> str:
+    if not raw_host:
+        return ""
+    host = raw_host.strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end > 1 else host
+    if ":" in host:
+        return host.split(":", 1)[0]
+    return host
+
+
+def _sanitize_disposition_filename(raw_name: str, storage: StorageManager) -> str:
+    cleaned = storage.sanitize_filename(raw_name.replace("/", "_"))
+    for ch in (";", '"', "\r", "\n"):
+        cleaned = cleaned.replace(ch, "_")
+    return cleaned or "file"
+
+
 def _serve_local_file(path: Path, raw_name: str, storage: StorageManager, inline: bool = False) -> FileResponse:
-    safe_name = storage.sanitize_filename(raw_name.replace("/", "_"))
+    safe_name = _sanitize_disposition_filename(raw_name, storage)
     media_type = _INLINE_MEDIA_TYPES.get(path.suffix.lower()) or mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
     if inline:
         return FileResponse(
@@ -125,9 +149,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.middleware("http")
     async def _offline_security_headers(request: Request, call_next: Any) -> Response:
+        is_loopback_bind = cfg.host.strip().lower() in _LOOPBACK_HOSTS
+        req_host = _extract_host_name(request.headers.get("host"))
+        if is_loopback_bind and req_host not in _LOOPBACK_HOSTS:
+            return JSONResponse(status_code=400, content={"detail": "Invalid Host header for local server."})
+
+        if request.method in _STATE_CHANGING_METHODS and request.url.path.startswith("/api/"):
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                return JSONResponse(status_code=403, content={"detail": "Cross-site API requests are blocked."})
+            origin = request.headers.get("origin")
+            if origin:
+                parsed_origin = urlparse(origin)
+                origin_host = (parsed_origin.hostname or "").strip().lower()
+                if origin_host != req_host or (is_loopback_bind and origin_host not in _LOOPBACK_HOSTS):
+                    return JSONResponse(status_code=403, content={"detail": "Cross-origin API requests are blocked."})
+
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = _CSP_POLICY
         response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
         return response
@@ -172,13 +213,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         files: list[UploadFile] = File(...),
         batch_id: str | None = Form(default=None),
     ) -> StageResponse:
-        payloads: list[tuple[str, bytes]] = []
-        for up in files:
-            data = await up.read()
-            payloads.append((up.filename or "file", data))
         try:
-            batch = storage.stage_files(payloads, batch_id=batch_id)
+            batch = await storage.stage_streamed_uploads(files, batch_id=batch_id)
             return batch.to_response()
+        except UploadLimitError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -336,8 +375,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             records = storage.resolve_batch_files(batch_id, [file_id])
             rec = records[0]
             if not rec.path.exists():
-                raise FileNotFoundError(f"Staged file missing: {rec.info.filename}")
+                raise FileNotFoundError("Staged file is no longer available.")
             return _serve_local_file(rec.path, rec.info.filename, storage, inline=inline)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (KeyError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.get("/api/stage/{batch_id}/files/{file_id}/pages/{page_index}/thumb")
+    async def get_pdf_page_thumbnail(batch_id: str, file_id: str, page_index: int) -> Response:
+        try:
+            storage.validate_id(file_id, "file_id")
+            if page_index < 0 or page_index >= cfg.max_pdf_pages:
+                raise HTTPException(status_code=400, detail="Page index out of allowed range.")
+            records = storage.resolve_batch_files(batch_id, [file_id])
+            rec = records[0]
+            if rec.info.extension.lower() != "pdf" or rec.info.is_encrypted:
+                raise HTTPException(status_code=400, detail="Thumbnails are available only for unlocked PDFs.")
+            thumb_bytes = render_pdf_page_thumbnail(rec.path, page_index, max_width=160)
+            return Response(content=thumb_bytes, media_type="image/jpeg")
+        except HTTPException:
+            raise
+        except IndexError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (KeyError, FileNotFoundError) as exc:
