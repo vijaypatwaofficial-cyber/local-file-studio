@@ -228,11 +228,27 @@ class StorageManager:
         with self._lock:
             self._active_staging_batches.discard(batch_id)
 
+    @staticmethod
+    def sanitize_relative_path(raw: str | None) -> str | None:
+        """Sanitize an optional folder-relative path for safe ZIP/UI grouping."""
+        if not raw:
+            return None
+        norm = raw.replace("\\", "/").replace("\x00", "").strip().lstrip("/")
+        if not norm or "/" not in norm:
+            return None
+        parts = [p for p in norm.split("/") if p not in ("", ".", "..")]
+        if len(parts) < 2:
+            return None
+        if len(parts[0]) >= 2 and parts[0][1] == ":":
+            return None
+        return "/".join(parts)
+
     async def stage_streamed_uploads(
         self,
         uploads: list[Any],
         batch_id: str | None = None,
         chunk_size: int = 1024 * 1024,
+        rel_paths: list[str] | None = None,
     ) -> StagedBatch:
         """Stream uploaded files directly to disk while enforcing size, count, and disk quotas."""
         if not uploads:
@@ -251,8 +267,10 @@ class StorageManager:
             new_records: list[StagedFileRecord] = []
             written_paths: list[Path] = []
             try:
-                for up in uploads:
+                for idx, up in enumerate(uploads):
                     raw_name = up.filename or "file"
+                    raw_rel = rel_paths[idx] if rel_paths and idx < len(rel_paths) else None
+                    clean_rel = self.sanitize_relative_path(raw_rel)
                     candidate = self._unique_candidate_name(batch, new_records, raw_name)
                     fid = uuid.uuid4().hex[:10]
                     disk_path = batch.root_dir / f"{fid}_{candidate}"
@@ -282,6 +300,8 @@ class StorageManager:
                                 )
                             out_fh.write(chunk)
                     info = self._inspect_staged_file(fid, candidate, disk_path)
+                    if clean_rel:
+                        info = info.model_copy(update={"relative_path": clean_rel})
                     new_records.append(StagedFileRecord(info=info, path=disk_path))
             except Exception:
                 for p in written_paths:

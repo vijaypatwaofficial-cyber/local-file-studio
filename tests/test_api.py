@@ -644,3 +644,40 @@ def test_api_stage_allows_more_than_50_files_chunked(tmp_path):
         assert len(st2.json()["files"]) == 65
 
 
+def test_api_folder_relative_path_preserved_in_stage_and_zip(tmp_path):
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        st = client.post(
+            "/api/stage",
+            data={"rel_paths": ["economics/ch1.txt", "economics/sub/ch2.txt", "../evil.txt"]},
+            files=[
+                ("files", ("ch1.txt", b"chapter one", "text/plain")),
+                ("files", ("ch2.txt", b"chapter two", "text/plain")),
+                ("files", ("evil.txt", b"plain", "text/plain")),
+            ],
+        )
+        assert st.status_code == 200
+        files = st.json()["files"]
+        assert files[0]["relative_path"] == "economics/ch1.txt"
+        assert files[1]["relative_path"] == "economics/sub/ch2.txt"
+        assert files[2]["relative_path"] is None
+
+        job = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": st.json()["batch_id"], "mode": "zip", "archive_name": "economics.zip"},
+            ).json()["job_id"],
+        )
+        assert job["status"] == "completed"
+        dl = client.get(f"/api/jobs/{job['job_id']}/download/{job['items'][0]['output_file_id']}")
+        assert dl.status_code == 200
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(dl.content)) as zf:
+            names = set(zf.namelist())
+        assert "economics/ch1.txt" in names
+        assert "economics/sub/ch2.txt" in names
+        assert "evil.txt" in names
+
+
+

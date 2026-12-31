@@ -59,6 +59,7 @@ class StageFileInfo(BaseModel):
 
     file_id: str
     filename: str
+    relative_path: str | None = None
     extension: str
     size_bytes: int
     kind: str

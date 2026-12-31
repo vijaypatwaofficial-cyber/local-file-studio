@@ -1840,6 +1840,45 @@ body {
 
 .toast.error { border-color: var(--danger); color: var(--danger); }
 
+.folder-group-card {
+  border-color: rgba(99, 102, 241, 0.35);
+}
+
+.folder-toggle-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 6px;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.75rem;
+  flex-shrink: 0;
+}
+
+.folder-toggle-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.kind-folder {
+  background: rgba(99, 102, 241, 0.18);
+  color: #a5b4fc;
+  border: 1px solid rgba(99, 102, 241, 0.35);
+}
+
+.folder-children {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 18px;
+  border-left: 2px solid rgba(99, 102, 241, 0.25);
+  margin-left: 10px;
+}
+
 @media (max-width: 900px) {
   .workspace-grid { grid-template-columns: 1fr; }
   .controls-column { position: static; }

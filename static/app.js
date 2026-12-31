@@ -43,6 +43,8 @@ const state = {
   pdfPagesBatchKey: "",
   archiveOp: "zip", // zip | unzip
   archiveName: "bundle.zip",
+  archiveNameEdited: false,
+  expandedFolders: new Set(),
   zipCompression: "deflate",
   zipPrecompress: "",
   pdfOp: "merge_pdf", // merge_pdf | split_pdf
@@ -67,8 +69,10 @@ function getActiveFiles() {
   return state.files.filter((f) => state.selectedFileIds.has(f.file_id));
 }
 
-async function readDirectoryEntriesRecursive(dirEntry) {
+async function readDirectoryEntriesRecursive(dirEntry, prefix = "") {
   const collected = [];
+  const dirName = dirEntry.name || "";
+  const nextPrefix = prefix ? `${prefix}/${dirName}` : dirName;
   try {
     const reader = dirEntry.createReader();
     const readBatch = () =>
@@ -85,9 +89,13 @@ async function readDirectoryEntriesRecursive(dirEntry) {
       for (const entry of entries) {
         if (entry.isFile) {
           const file = await new Promise((resolve) => entry.file(resolve, () => resolve(null)));
-          if (file) collected.push(file);
+          if (file) {
+            const fp = (entry.fullPath || "").replace(/^\/+/, "");
+            file._lfsRelPath = fp || (nextPrefix ? `${nextPrefix}/${file.name}` : file.name);
+            collected.push(file);
+          }
         } else if (entry.isDirectory) {
-          const sub = await readDirectoryEntriesRecursive(entry);
+          const sub = await readDirectoryEntriesRecursive(entry, nextPrefix);
           collected.push(...sub);
         }
       }
@@ -805,6 +813,7 @@ function initArchivePanel() {
   nameEl.value = state.archiveName;
   nameEl.addEventListener("input", (e) => {
     state.archiveName = e.target.value;
+    state.archiveNameEdited = Boolean(e.target.value.trim());
   });
 
   const compEl = $("zip-compression-select");
@@ -1371,6 +1380,7 @@ async function stageFiles(fileList, forcedConvertTarget = null) {
       const form = new FormData();
       for (const f of chunk) {
         form.append("files", f);
+        form.append("rel_paths", f._lfsRelPath || f.webkitRelativePath || "");
       }
       if (state.batchId) {
         form.append("batch_id", state.batchId);
@@ -1409,6 +1419,7 @@ async function stageFiles(fileList, forcedConvertTarget = null) {
       }
     }
     autoSelectSmartDefaults();
+    syncArchiveNameFromFolders();
     renderAll();
     pulseQueueFeedback();
     scheduleEstimate();
@@ -1437,6 +1448,195 @@ function autoSelectSmartDefaults() {
   if (state.mode === "security") {
     mountActivePanel();
   }
+}
+
+function getFolderGroup(f) {
+  const rel = f.relative_path || "";
+  if (!rel.includes("/")) return null;
+  return rel.split("/")[0] || null;
+}
+
+function syncArchiveNameFromFolders() {
+  if (state.archiveNameEdited) return;
+  const folders = [];
+  for (const f of state.files) {
+    const fg = getFolderGroup(f);
+    if (fg && !folders.includes(fg)) folders.push(fg);
+  }
+  if (folders.length === 1) {
+    state.archiveName = `${folders[0]}.zip`;
+  } else if (!folders.length && state.archiveName !== "bundle.zip") {
+    state.archiveName = "bundle.zip";
+  }
+  const nameEl = $("archive-name-input");
+  if (nameEl) nameEl.value = state.archiveName;
+}
+
+function buildFileRowCard(f, idx, allowReorder, displayLabel = null) {
+  const isSelected = state.selectedFileIds.has(f.file_id);
+  const card = document.createElement("div");
+  card.className = `file-card queue-row ${isSelected ? "is-selected" : "is-unselected"}`;
+
+  const main = document.createElement("div");
+  main.className = "row-main";
+
+  const ident = document.createElement("div");
+  ident.className = "file-identity";
+  ident.style.cursor = "pointer";
+
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.className = "queue-select-cb";
+  cb.checked = isSelected;
+  cb.title = "Select or deselect this file for processing";
+  const toggleSelect = () => {
+    if (state.selectedFileIds.has(f.file_id)) state.selectedFileIds.delete(f.file_id);
+    else state.selectedFileIds.add(f.file_id);
+    renderAll();
+    scheduleEstimate();
+  };
+  cb.addEventListener("click", (e) => e.stopPropagation());
+  cb.addEventListener("change", toggleSelect);
+  ident.addEventListener("click", toggleSelect);
+
+  const badge = document.createElement("div");
+  badge.className = `type-badge kind-${f.kind}`;
+  badge.textContent = (f.extension || "FILE").toUpperCase().slice(0, 4);
+
+  const info = document.createElement("div");
+  info.className = "row-info";
+
+  const nameEl = document.createElement("span");
+  nameEl.className = "file-name";
+  nameEl.title = f.relative_path || f.filename;
+  nameEl.textContent = truncateMiddle(displayLabel || f.filename, 34);
+
+  const sub = document.createElement("span");
+  sub.className = "file-sub mono-num";
+  const parts = [formatBytes(f.size_bytes)];
+  if (f.width && f.height) parts.push(`${f.width}×${f.height}`);
+  if (f.page_count) parts.push(`${f.page_count}p`);
+  if (f.zip_entries && f.zip_entries.length) parts.push(`${f.zip_entries.length} entries`);
+  sub.textContent = parts.join(" · ");
+
+  info.append(nameEl, sub);
+
+  if (f.is_encrypted) {
+    const lockBadge = document.createElement("span");
+    lockBadge.className = "lock-pill";
+    lockBadge.textContent = "Locked";
+    info.appendChild(lockBadge);
+  }
+
+  const est = state.estimates.get(f.file_id);
+  if (est && isSelected) {
+    const pill = document.createElement("span");
+    pill.className = `feas-pill feas-${est.feasibility}`;
+    pill.title = est.strategy_hint;
+    pill.textContent = `~${formatBytes(est.estimated_recommended_bytes)}`;
+    info.appendChild(pill);
+  }
+
+  ident.append(cb, badge, info);
+
+  const ctrls = document.createElement("div");
+  ctrls.className = "row-actions";
+
+  const shrinkBtn = document.createElement("button");
+  shrinkBtn.type = "button";
+  shrinkBtn.className = "row-quick-btn";
+  shrinkBtn.textContent = "Shrink";
+  shrinkBtn.title = `Select only ${f.filename} and compress`;
+  shrinkBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    state.selectedFileIds = new Set([f.file_id]);
+    switchMode("compress");
+    $("target-size-input")?.focus();
+  });
+
+  const zipOneBtn = document.createElement("button");
+  zipOneBtn.type = "button";
+  zipOneBtn.className = "row-quick-btn";
+  zipOneBtn.textContent = "Zip";
+  zipOneBtn.title = `Zip only ${f.filename} without removing other files`;
+  zipOneBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    state.selectedFileIds = new Set([f.file_id]);
+    renderAll();
+    const baseStem = f.filename.includes(".") ? f.filename.slice(0, f.filename.lastIndexOf(".")) : f.filename;
+    dispatchBatchJob({
+      batch_id: state.batchId,
+      mode: "zip",
+      file_ids: [f.file_id],
+      zip_compression: state.zipCompression,
+      archive_name: `${baseStem}.zip`,
+    });
+  });
+
+  ctrls.append(shrinkBtn, zipOneBtn);
+  if (allowReorder && state.files.length > 1) {
+    const up = document.createElement("button");
+    up.type = "button";
+    up.className = "mini-btn";
+    up.textContent = "↑";
+    up.title = "Move up";
+    up.disabled = idx === 0;
+    up.addEventListener("click", () => {
+      [state.files[idx - 1], state.files[idx]] = [state.files[idx], state.files[idx - 1]];
+      renderQueue();
+    });
+
+    const down = document.createElement("button");
+    down.type = "button";
+    down.className = "mini-btn";
+    down.textContent = "↓";
+    down.title = "Move down";
+    down.disabled = idx === state.files.length - 1;
+    down.addEventListener("click", () => {
+      [state.files[idx + 1], state.files[idx]] = [state.files[idx], state.files[idx + 1]];
+      renderQueue();
+    });
+    ctrls.append(up, down);
+  }
+
+  const rm = document.createElement("button");
+  rm.type = "button";
+  rm.className = "mini-btn";
+  rm.textContent = "✕";
+  rm.title = "Remove from queue";
+  rm.addEventListener("click", async () => {
+    if (state.batchId) {
+      await fetch(`/api/stage/${state.batchId}/files/${f.file_id}`, { method: "DELETE" }).catch(() => {});
+    }
+    state.files = state.files.filter((item) => item.file_id !== f.file_id);
+    syncArchiveNameFromFolders();
+    renderAll();
+    scheduleEstimate();
+  });
+  ctrls.appendChild(rm);
+
+  main.append(ident, ctrls);
+  card.appendChild(main);
+
+  if (f.metadata_note) {
+    const warn = document.createElement("div");
+    warn.className = "warning-line";
+    warn.textContent = f.metadata_note;
+    card.appendChild(warn);
+  }
+
+  if (f.zip_entries && f.zip_entries.length && state.mode === "archive" && state.archiveOp === "unzip") {
+    const tree = document.createElement("div");
+    tree.className = "zip-tree";
+    tree.textContent =
+      f.zip_entries
+        .slice(0, 20)
+        .map((e) => `${e.name} (${formatBytes(e.uncompressed_size)})`)
+        .join("\n") + (f.zip_entries.length > 20 ? `\n... +${f.zip_entries.length - 20} more` : "");
+    card.appendChild(tree);
+  }
+
+  return card;
 }
 
 function renderQueue() {
@@ -1471,10 +1671,39 @@ function renderQueue() {
     (state.mode === "pdf_tools" && state.pdfOp === "merge_pdf") ||
     (state.mode === "convert" && state.convertFormat === "pdf" && state.combineImagesPdf);
 
+  // Group files by top-level folder when staged from a folder drop/pick
+  const entries = [];
+  const folderMap = new Map();
   state.files.forEach((f, idx) => {
-    const isSelected = state.selectedFileIds.has(f.file_id);
-    const card = document.createElement("div");
-    card.className = `file-card queue-row ${isSelected ? "is-selected" : "is-unselected"}`;
+    const fg = allowReorder ? null : getFolderGroup(f);
+    if (!fg) {
+      entries.push({ type: "file", file: f, idx });
+    } else {
+      if (!folderMap.has(fg)) {
+        const group = { type: "folder", folderName: fg, items: [] };
+        folderMap.set(fg, group);
+        entries.push(group);
+      }
+      folderMap.get(fg).items.push({ file: f, idx });
+    }
+  });
+
+  entries.forEach((entry) => {
+    if (entry.type === "file") {
+      list.appendChild(buildFileRowCard(entry.file, entry.idx, allowReorder));
+      return;
+    }
+
+    const { folderName, items } = entry;
+    const folderIds = items.map((x) => x.file.file_id);
+    const selectedInFolder = folderIds.filter((id) => state.selectedFileIds.has(id)).length;
+    const allSelected = selectedInFolder === items.length;
+    const someSelected = selectedInFolder > 0 && !allSelected;
+    const folderBytes = items.reduce((acc, x) => acc + x.file.size_bytes, 0);
+    const isExpanded = state.expandedFolders.has(folderName);
+
+    const groupCard = document.createElement("div");
+    groupCard.className = `file-card queue-row folder-group-card ${selectedInFolder > 0 ? "is-selected" : "is-unselected"}`;
 
     const main = document.createElement("div");
     main.className = "row-main";
@@ -1486,57 +1715,53 @@ function renderQueue() {
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.className = "queue-select-cb";
-    cb.checked = isSelected;
-    cb.title = "Select or deselect this file for processing";
-    const toggleSelect = () => {
-      if (state.selectedFileIds.has(f.file_id)) state.selectedFileIds.delete(f.file_id);
-      else state.selectedFileIds.add(f.file_id);
+    cb.checked = allSelected;
+    cb.indeterminate = someSelected;
+    cb.title = `Select or deselect folder ${folderName}`;
+    const toggleFolderSelect = () => {
+      if (allSelected) {
+        folderIds.forEach((id) => state.selectedFileIds.delete(id));
+      } else {
+        folderIds.forEach((id) => state.selectedFileIds.add(id));
+      }
       renderAll();
       scheduleEstimate();
     };
     cb.addEventListener("click", (e) => e.stopPropagation());
-    cb.addEventListener("change", toggleSelect);
-    ident.addEventListener("click", toggleSelect);
+    cb.addEventListener("change", toggleFolderSelect);
+
+    const expandBtn = document.createElement("button");
+    expandBtn.type = "button";
+    expandBtn.className = "folder-toggle-btn";
+    expandBtn.textContent = isExpanded ? "▾" : "▸";
+    expandBtn.title = isExpanded ? "Collapse folder files" : "Expand folder files";
+    const toggleExpand = (e) => {
+      e.stopPropagation();
+      if (state.expandedFolders.has(folderName)) state.expandedFolders.delete(folderName);
+      else state.expandedFolders.add(folderName);
+      renderQueue();
+    };
+    expandBtn.addEventListener("click", toggleExpand);
+    ident.addEventListener("click", toggleExpand);
 
     const badge = document.createElement("div");
-    badge.className = `type-badge kind-${f.kind}`;
-    badge.textContent = (f.extension || "FILE").toUpperCase().slice(0, 4);
+    badge.className = "type-badge kind-folder";
+    badge.textContent = "DIR";
 
     const info = document.createElement("div");
     info.className = "row-info";
 
     const nameEl = document.createElement("span");
     nameEl.className = "file-name";
-    nameEl.title = f.filename;
-    nameEl.textContent = truncateMiddle(f.filename, 34);
+    nameEl.title = folderName;
+    nameEl.textContent = truncateMiddle(folderName, 32);
 
     const sub = document.createElement("span");
     sub.className = "file-sub mono-num";
-    const parts = [formatBytes(f.size_bytes)];
-    if (f.width && f.height) parts.push(`${f.width}×${f.height}`);
-    if (f.page_count) parts.push(`${f.page_count}p`);
-    if (f.zip_entries && f.zip_entries.length) parts.push(`${f.zip_entries.length} entries`);
-    sub.textContent = parts.join(" · ");
+    sub.textContent = `${items.length} file${items.length === 1 ? "" : "s"} · ${formatBytes(folderBytes)}`;
 
     info.append(nameEl, sub);
-
-    if (f.is_encrypted) {
-      const lockBadge = document.createElement("span");
-      lockBadge.className = "lock-pill";
-      lockBadge.textContent = "Locked";
-      info.appendChild(lockBadge);
-    }
-
-    const est = state.estimates.get(f.file_id);
-    if (est && isSelected) {
-      const pill = document.createElement("span");
-      pill.className = `feas-pill feas-${est.feasibility}`;
-      pill.title = est.strategy_hint;
-      pill.textContent = `~${formatBytes(est.estimated_recommended_bytes)}`;
-      info.appendChild(pill);
-    }
-
-    ident.append(cb, badge, info);
+    ident.append(cb, expandBtn, badge, info);
 
     const ctrls = document.createElement("div");
     ctrls.className = "row-actions";
@@ -1545,96 +1770,72 @@ function renderQueue() {
     shrinkBtn.type = "button";
     shrinkBtn.className = "row-quick-btn";
     shrinkBtn.textContent = "Shrink";
-    shrinkBtn.title = `Select only ${f.filename} and compress`;
+    shrinkBtn.title = `Select folder ${folderName} and compress`;
     shrinkBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      state.selectedFileIds = new Set([f.file_id]);
+      state.selectedFileIds = new Set(folderIds);
       switchMode("compress");
       $("target-size-input")?.focus();
     });
 
-    const zipOneBtn = document.createElement("button");
-    zipOneBtn.type = "button";
-    zipOneBtn.className = "row-quick-btn";
-    zipOneBtn.textContent = "Zip";
-    zipOneBtn.title = `Zip only ${f.filename} without removing other files`;
-    zipOneBtn.addEventListener("click", (e) => {
+    const zipBtn = document.createElement("button");
+    zipBtn.type = "button";
+    zipBtn.className = "row-quick-btn";
+    zipBtn.textContent = "Zip";
+    zipBtn.title = `Create ${folderName}.zip`;
+    zipBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      state.selectedFileIds = new Set([f.file_id]);
+      state.selectedFileIds = new Set(folderIds);
       renderAll();
-      const baseStem = f.filename.includes(".") ? f.filename.slice(0, f.filename.lastIndexOf(".")) : f.filename;
       dispatchBatchJob({
         batch_id: state.batchId,
         mode: "zip",
-        file_ids: [f.file_id],
+        file_ids: folderIds,
         zip_compression: state.zipCompression,
-        archive_name: `${baseStem}.zip`,
+        compress_before_zip: state.zipPrecompress || null,
+        archive_name: `${folderName}.zip`,
       });
     });
-
-    ctrls.append(shrinkBtn, zipOneBtn);
-    if (allowReorder && state.files.length > 1) {
-      const up = document.createElement("button");
-      up.type = "button";
-      up.className = "mini-btn";
-      up.textContent = "↑";
-      up.title = "Move up";
-      up.disabled = idx === 0;
-      up.addEventListener("click", () => {
-        [state.files[idx - 1], state.files[idx]] = [state.files[idx], state.files[idx - 1]];
-        renderQueue();
-      });
-
-      const down = document.createElement("button");
-      down.type = "button";
-      down.className = "mini-btn";
-      down.textContent = "↓";
-      down.title = "Move down";
-      down.disabled = idx === state.files.length - 1;
-      down.addEventListener("click", () => {
-        [state.files[idx + 1], state.files[idx]] = [state.files[idx], state.files[idx + 1]];
-        renderQueue();
-      });
-      ctrls.append(up, down);
-    }
 
     const rm = document.createElement("button");
     rm.type = "button";
     rm.className = "mini-btn";
     rm.textContent = "✕";
-    rm.title = "Remove from queue";
-    rm.addEventListener("click", async () => {
+    rm.title = `Remove folder ${folderName}`;
+    rm.addEventListener("click", async (e) => {
+      e.stopPropagation();
       if (state.batchId) {
-        await fetch(`/api/stage/${state.batchId}/files/${f.file_id}`, { method: "DELETE" }).catch(() => {});
+        await Promise.all(
+          folderIds.map((id) =>
+            fetch(`/api/stage/${state.batchId}/files/${id}`, { method: "DELETE" }).catch(() => {})
+          )
+        );
       }
-      state.files = state.files.filter((item) => item.file_id !== f.file_id);
+      const rmSet = new Set(folderIds);
+      state.files = state.files.filter((item) => !rmSet.has(item.file_id));
+      state.expandedFolders.delete(folderName);
+      syncArchiveNameFromFolders();
       renderAll();
       scheduleEstimate();
     });
-    ctrls.appendChild(rm);
 
+    ctrls.append(shrinkBtn, zipBtn, rm);
     main.append(ident, ctrls);
-    card.appendChild(main);
+    groupCard.appendChild(main);
+    list.appendChild(groupCard);
 
-    if (f.metadata_note) {
-      const warn = document.createElement("div");
-      warn.className = "warning-line";
-      warn.textContent = f.metadata_note;
-      card.appendChild(warn);
+    if (isExpanded) {
+      const childWrap = document.createElement("div");
+      childWrap.className = "folder-children";
+      items.forEach(({ file, idx }) => {
+        const prefix = `${folderName}/`;
+        const shortRel = file.relative_path?.startsWith(prefix)
+          ? file.relative_path.slice(prefix.length)
+          : file.filename;
+        childWrap.appendChild(buildFileRowCard(file, idx, false, shortRel));
+      });
+      list.appendChild(childWrap);
     }
-
-    if (f.zip_entries && f.zip_entries.length && state.mode === "archive" && state.archiveOp === "unzip") {
-      const tree = document.createElement("div");
-      tree.className = "zip-tree";
-      tree.textContent =
-        f.zip_entries
-          .slice(0, 20)
-          .map((e) => `${e.name} (${formatBytes(e.uncompressed_size)})`)
-          .join("\n") + (f.zip_entries.length > 20 ? `\n... +${f.zip_entries.length - 20} more` : "");
-      card.appendChild(tree);
-    }
-
-    list.appendChild(card);
   });
 }
 
@@ -2776,6 +2977,11 @@ function bindGlobalEvents() {
     state.batchId = null;
     state.files = [];
     state.selectedFileIds.clear();
+    state.expandedFolders.clear();
+    state.archiveName = "bundle.zip";
+    state.archiveNameEdited = false;
+    const nameEl = $("archive-name-input");
+    if (nameEl) nameEl.value = state.archiveName;
     state.estimates.clear();
     state.estimateSummary = null;
     $("estimate-banner").classList.add("hidden");

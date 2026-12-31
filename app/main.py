@@ -250,9 +250,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def stage_uploads(
         files: list[UploadFile] = File(...),
         batch_id: str | None = Form(default=None),
+        rel_paths: list[str] | None = Form(default=None),
     ) -> StageResponse:
         try:
-            batch = await storage.stage_streamed_uploads(files, batch_id=batch_id)
+            batch = await storage.stage_streamed_uploads(files, batch_id=batch_id, rel_paths=rel_paths)
             return batch.to_response()
         except UploadLimitError as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc

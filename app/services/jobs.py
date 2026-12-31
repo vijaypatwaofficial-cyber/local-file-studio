@@ -491,8 +491,10 @@ class JobManager:
                             item_pre_dir = pre_dir / r.info.file_id
                             item_pre_dir.mkdir(parents=True, exist_ok=True)
                             ext = r.info.extension.lower()
+                            rel_parent = Path(r.info.relative_path).parent.as_posix() if r.info.relative_path else ""
                             if f".{ext}" in VIDEO_EXTENSIONS:
-                                v_dst = item_pre_dir / f"{Path(r.info.filename).stem}_c.{ext}"
+                                v_name = f"{Path(r.info.filename).stem}_c.{ext}"
+                                v_dst = item_pre_dir / v_name
                                 v_res = compress_video(
                                     r.path,
                                     v_dst,
@@ -500,7 +502,8 @@ class JobManager:
                                     target_bytes=max(32768, int(r.info.size_bytes * 0.12)) if pre_mode == "ultra" else None,
                                     strip_metadata=req.strip_metadata,
                                 )
-                                zip_entries.append((v_res.output_path, r.info.filename))
+                                arc_entry = f"{rel_parent}/{r.info.filename}" if rel_parent and rel_parent != "." else r.info.filename
+                                zip_entries.append((v_res.output_path, arc_entry))
                             else:
                                 sub_req = req.model_copy(
                                     update={
@@ -510,11 +513,12 @@ class JobManager:
                                     }
                                 )
                                 out_p, out_n, _, _ = self._process_single_compress(r, item_pre_dir, sub_req, sub_req.target_bytes)
-                                zip_entries.append((out_p, out_n))
+                                arc_entry = f"{rel_parent}/{Path(out_n).name}" if rel_parent and rel_parent != "." else out_n
+                                zip_entries.append((out_p, arc_entry))
                             with self._lock:
                                 job.items[0].progress = 15 + int(round(((r_idx + 1) / total_recs) * 70))
                     else:
-                        zip_entries = [(r.path, r.info.filename) for r in records]
+                        zip_entries = [(r.path, r.info.relative_path or r.info.filename) for r in records]
                     create_zip(zip_entries, dst_zip, compression=req.zip_compression)
                     fid = self._register_output(job, dst_zip, arc_name)
                     out_size = dst_zip.stat().st_size
