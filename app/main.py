@@ -150,6 +150,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        storage.clear_all_idle()
         stop_event = asyncio.Event()
 
         async def _sweeper() -> None:

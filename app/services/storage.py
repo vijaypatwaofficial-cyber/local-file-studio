@@ -270,6 +270,13 @@ class StorageManager:
                                 )
                             workspace_used += len(chunk)
                             if workspace_used > self.settings.max_total_workspace_bytes:
+                                out_fh.flush()
+                                self.purge_expired(
+                                    ttl_seconds=60,
+                                    active_batch_ids={batch.batch_id},
+                                )
+                                workspace_used = self.disk_usage_bytes() + len(chunk)
+                            if workspace_used > self.settings.max_total_workspace_bytes:
                                 raise UploadLimitError(
                                     "Local temporary workspace quota exceeded. Clear completed files or Temp Storage."
                                 )

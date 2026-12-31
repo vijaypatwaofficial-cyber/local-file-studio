@@ -1359,6 +1359,8 @@ async function stageFiles(fileList, forcedConvertTarget = null) {
   if (current.length) chunks.push(current);
 
   const summary = $("compact-drop-summary");
+  const hadBatchBefore = Boolean(state.batchId);
+  let createdBatchId = null;
   let stagedSoFar = 0;
   try {
     for (let idx = 0; idx < chunks.length; idx++) {
@@ -1379,6 +1381,9 @@ async function stageFiles(fileList, forcedConvertTarget = null) {
         throw new Error(err.detail || "Failed to stage files");
       }
       const data = await res.json();
+      if (!hadBatchBefore && !createdBatchId) {
+        createdBatchId = data.batch_id;
+      }
       const previousIds = new Set(state.files.map((f) => f.file_id));
       state.batchId = data.batch_id;
       state.files = data.files;
@@ -1410,6 +1415,13 @@ async function stageFiles(fileList, forcedConvertTarget = null) {
     refreshHealth();
     toast(`Staged ${filesArr.length} file${filesArr.length > 1 ? "s" : ""} locally`);
   } catch (err) {
+    if (!hadBatchBefore && createdBatchId) {
+      state.batchId = null;
+      state.files = [];
+      state.selectedFileIds.clear();
+      fetch(`/api/stage/${encodeURIComponent(createdBatchId)}`, { method: "DELETE" }).catch(() => {});
+      renderAll();
+    }
     updateCompactDropzone();
     toast(err.message, true);
   }

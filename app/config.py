@@ -22,7 +22,7 @@ class Settings:
     max_workers: int = 2
     max_upload_file_bytes: int = 500 * 1024 * 1024
     max_files_per_batch: int = 500
-    max_total_workspace_bytes: int = 2 * 1024 * 1024 * 1024
+    max_total_workspace_bytes: int = 10 * 1024 * 1024 * 1024
     max_pdf_pages: int = 300
 
 
@@ -48,6 +48,6 @@ def get_settings() -> Settings:
         max_workers=max(1, _int_env("LFS_MAX_WORKERS", 2)),
         max_upload_file_bytes=_int_env("LFS_MAX_UPLOAD_BYTES", 500 * 1024 * 1024),
         max_files_per_batch=max(1, _int_env("LFS_MAX_FILES_PER_BATCH", 500)),
-        max_total_workspace_bytes=max(1024 * 1024, _int_env("LFS_MAX_WORKSPACE_BYTES", 2 * 1024 * 1024 * 1024)),
+        max_total_workspace_bytes=max(1024 * 1024, _int_env("LFS_MAX_WORKSPACE_BYTES", 10 * 1024 * 1024 * 1024)),
         max_pdf_pages=max(1, _int_env("LFS_MAX_PDF_PAGES", 300)),
     )
