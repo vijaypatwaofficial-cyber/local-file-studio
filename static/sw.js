@@ -1,4 +1,4 @@
-const CACHE_NAME = "lfs-shell-v6";
+const CACHE_NAME = "lfs-shell-v7";
 const SHELL_ASSETS = [
   "/",
   "/static/styles.css",

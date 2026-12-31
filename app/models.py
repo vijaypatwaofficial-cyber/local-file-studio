@@ -154,6 +154,7 @@ class JobCreateRequest(BaseModel):
     allow_image_format_fallback: bool = False
     zip_compression: str = "deflate"
     archive_name: str = "bundle.zip"
+    compress_before_zip: str | None = None
     split_mode: str = "burst"
     split_ranges: str | None = None
     page_plan: list[PdfPageSpec] | None = None

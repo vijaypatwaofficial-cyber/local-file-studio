@@ -15,6 +15,7 @@ _CRF_PRESETS = {
     "light": (23, 1920),
     "medium": (28, 1280),
     "high": (34, 960),
+    "ultra": (38, 480),
 }
 
 
@@ -154,6 +155,7 @@ def compress_video(
     if target_bytes is None:
         preset_key = (preset or "medium").lower()
         crf, max_w = _CRF_PRESETS.get(preset_key, (28, 1280))
+        audio_rate = 96 if preset_key == "light" else (32 if preset_key == "ultra" else 64)
         _run_ffmpeg_encode(
             ffmpeg,
             src,
@@ -163,7 +165,7 @@ def compress_video(
             strip_metadata=strip_metadata,
             max_width=max_w,
             crf=crf,
-            audio_kbps=96 if preset_key == "light" else 64,
+            audio_kbps=audio_rate,
         )
         out_size = dst.stat().st_size
         if out_size >= original_bytes:

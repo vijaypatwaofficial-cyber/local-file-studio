@@ -476,6 +476,15 @@
             <option value="lzma">Maximum LZMA (Smallest)</option>
           </select>
         </div>
+        <div class="field-stack">
+          <label class="field-label" for="zip-precompress-select">Pre-compress media before zipping</label>
+          <select id="zip-precompress-select" class="select-input">
+            <option value="">None — Lossless ZIP only (keeps exact files)</option>
+            <option value="high">High — Shrink videos, photos &amp; PDFs before zipping</option>
+            <option value="ultra">Ultra — Maximum shrink (up to 85–90%, lowers quality)</option>
+          </select>
+          <small class="panel-note">Already-compressed files (.mp4, .jpg, .pdf) barely shrink with lossless ZIP alone; choose High or Ultra to re-encode media first.</small>
+        </div>
       </div>
 
       <div id="zip-extract-opts" class="sub-box hidden">

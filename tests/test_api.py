@@ -605,3 +605,27 @@ def test_api_history_persists_across_app_restart_and_video_keeps_real_format(tmp
         assert prom.status_code == 200
         assert len(prom.json()["files"]) == 1
 
+
+def test_api_zip_precompress_media_shrinks_far_beyond_lossless_zip(tmp_path):
+    app = create_app(Settings(workspace_tmp=tmp_path))
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        big_png = _make_png_bytes(700, 500)
+        st = client.post("/api/stage", files=[("files", ("big.png", big_png, "image/png"))])
+        assert st.status_code == 200
+        bid = st.json()["batch_id"]
+
+        lossless_zip = _poll_job(
+            client,
+            client.post("/api/jobs", json={"batch_id": bid, "mode": "zip", "archive_name": "lossless.zip"}).json()["job_id"],
+        )
+        ultra_zip = _poll_job(
+            client,
+            client.post(
+                "/api/jobs",
+                json={"batch_id": bid, "mode": "zip", "archive_name": "ultra.zip", "compress_before_zip": "ultra"},
+            ).json()["job_id"],
+        )
+        assert lossless_zip["status"] == "completed"
+        assert ultra_zip["status"] == "completed"
+        assert ultra_zip["items"][0]["output_bytes"] < lossless_zip["items"][0]["output_bytes"] * 0.4
+

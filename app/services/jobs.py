@@ -36,7 +36,7 @@ from app.engines.security import (
     unlock_pdf,
     unlock_vault_file,
 )
-from app.models import JobCreateRequest, JobItemResult, JobMode, JobStatusResponse, TargetScope
+from app.models import CompressionPreset, JobCreateRequest, JobItemResult, JobMode, JobStatusResponse, TargetScope
 from app.services.history import HistoryManager
 from app.services.storage import StagedBatch, StagedFileRecord, StorageManager
 
@@ -475,13 +475,47 @@ class JobManager:
             if req.mode == JobMode.ZIP:
                 with self._lock:
                     job.items[0].status = "running"
-                    job.items[0].progress = 25
+                    job.items[0].progress = 15
                 try:
                     arc_name = self.storage.sanitize_filename(req.archive_name or "bundle.zip")
                     if not arc_name.lower().endswith(".zip"):
                         arc_name += ".zip"
                     dst_zip = job.out_dir / arc_name
-                    create_zip([(r.path, r.info.filename) for r in records], dst_zip, compression=req.zip_compression)
+                    pre_mode = (req.compress_before_zip or "").strip().lower()
+                    zip_entries: list[tuple[Path, str]] = []
+                    if pre_mode in {"high", "ultra"}:
+                        pre_dir = job.out_dir / "_pre"
+                        pre_dir.mkdir(parents=True, exist_ok=True)
+                        total_recs = max(1, len(records))
+                        for r_idx, r in enumerate(records):
+                            item_pre_dir = pre_dir / r.info.file_id
+                            item_pre_dir.mkdir(parents=True, exist_ok=True)
+                            ext = r.info.extension.lower()
+                            if f".{ext}" in VIDEO_EXTENSIONS:
+                                v_dst = item_pre_dir / f"{Path(r.info.filename).stem}_c.{ext}"
+                                v_res = compress_video(
+                                    r.path,
+                                    v_dst,
+                                    preset=pre_mode,
+                                    target_bytes=max(32768, int(r.info.size_bytes * 0.12)) if pre_mode == "ultra" else None,
+                                    strip_metadata=req.strip_metadata,
+                                )
+                                zip_entries.append((v_res.output_path, r.info.filename))
+                            else:
+                                sub_req = req.model_copy(
+                                    update={
+                                        "preset": CompressionPreset.HIGH,
+                                        "target_bytes": max(10240, int(r.info.size_bytes * 0.15)) if pre_mode == "ultra" else None,
+                                        "preserve_crisp_text": pre_mode != "ultra",
+                                    }
+                                )
+                                out_p, out_n, _, _ = self._process_single_compress(r, item_pre_dir, sub_req, sub_req.target_bytes)
+                                zip_entries.append((out_p, out_n))
+                            with self._lock:
+                                job.items[0].progress = 15 + int(round(((r_idx + 1) / total_recs) * 70))
+                    else:
+                        zip_entries = [(r.path, r.info.filename) for r in records]
+                    create_zip(zip_entries, dst_zip, compression=req.zip_compression)
                     fid = self._register_output(job, dst_zip, arc_name)
                     out_size = dst_zip.stat().st_size
                     orig_sum = sum(r.info.size_bytes for r in records)
@@ -677,7 +711,7 @@ class JobManager:
             if req.mode == JobMode.COMPRESS and req.scope == TargetScope.TOTAL_BATCH and req.target_bytes is not None:
                 def _is_flexible(rec: StagedFileRecord) -> bool:
                     ext = rec.info.extension.lower()
-                    if f".{ext}" in IMAGE_EXTENSIONS or ext in {"pptx", "docx"}:
+                    if f".{ext}" in IMAGE_EXTENSIONS or f".{ext}" in VIDEO_EXTENSIONS or ext in {"pptx", "docx"}:
                         return True
                     if ext == "pdf":
                         if not req.preserve_crisp_text:

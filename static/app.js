@@ -44,6 +44,7 @@ const state = {
   archiveOp: "zip", // zip | unzip
   archiveName: "bundle.zip",
   zipCompression: "deflate",
+  zipPrecompress: "",
   pdfOp: "merge_pdf", // merge_pdf | split_pdf
   splitMode: "burst", // burst | ranges
   splitRanges: "",
@@ -797,6 +798,14 @@ function initArchivePanel() {
   compEl.addEventListener("change", (e) => {
     state.zipCompression = e.target.value;
   });
+
+  const preEl = $("zip-precompress-select");
+  if (preEl) {
+    preEl.value = state.zipPrecompress;
+    preEl.addEventListener("change", (e) => {
+      state.zipPrecompress = e.target.value;
+    });
+  }
 
   syncOp();
 }
@@ -1944,6 +1953,7 @@ async function startBatchJob() {
     allow_image_format_fallback: state.allowPngFallback,
     zip_compression: state.zipCompression,
     archive_name: state.archiveName || "bundle.zip",
+    compress_before_zip: state.mode === "archive" && state.archiveOp === "zip" ? (state.zipPrecompress || null) : null,
     split_mode: state.splitMode,
     split_ranges: state.splitRanges || null,
     page_plan:
