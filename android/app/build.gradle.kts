@@ -44,7 +44,8 @@ chaquopy {
     defaultConfig {
         version = "3.11"
         pip {
-            install("fastapi")
+            install("fastapi==0.109.2")
+            install("pydantic==1.10.18")
             install("uvicorn")
             install("python-multipart")
             install("pillow")

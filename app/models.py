@@ -5,7 +5,19 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel as _PydanticBaseModel, Field
+
+
+class BaseModel(_PydanticBaseModel):  # type: ignore[no-redef]
+    """Compatibility wrapper supporting both Pydantic v2 (desktop) and v1 (Android APK)."""
+
+    if not hasattr(_PydanticBaseModel, "model_copy"):
+        def model_copy(self, *, update: dict[str, Any] | None = None, deep: bool = False):  # type: ignore[override]
+            return self.copy(update=update, deep=deep)
+
+    if not hasattr(_PydanticBaseModel, "model_dump"):
+        def model_dump(self, **kwargs: Any) -> dict[str, Any]:  # type: ignore[override]
+            return self.dict(**kwargs)
 
 
 class FeasibilityStatus(str, Enum):
