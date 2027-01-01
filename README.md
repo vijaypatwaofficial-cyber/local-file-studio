@@ -40,7 +40,13 @@ cd local-file-studio
 
 ---
 
-## Install on Android Mobile (100% Offline via Termux)
+## Install on Android Mobile (Standalone APK — Zero Setup)
+
+1. Download **`LocalFileStudio.apk`** directly on your phone from [GitHub Releases](https://github.com/vijaypatwaofficial-cyber/local-file-studio/releases/latest/download/LocalFileStudio.apk).
+2. Tap the downloaded `.apk` file to install it (allow "Install unknown apps" if prompted by Android).
+3. Open **Local File Studio** — embedded Python + FastAPI runs 100% offline inside the app with zero Termux, browser, or extra setup required.
+
+### Alternative: Install via Termux (for FFmpeg video & Poppler PDF raster support)
 
 1. Install **Termux** (and **Termux:Widget** for a one-tap home-screen app icon) from F-Droid or GitHub Releases.
 2. Copy [`install_mobile.sh`](install_mobile.sh) onto your phone (or run directly inside Termux):

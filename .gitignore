@@ -11,3 +11,9 @@ dist/
 build/
 .DS_Store
 Thumbs.db
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/python/app/
+android/app/src/main/python/static/
+*.apk
