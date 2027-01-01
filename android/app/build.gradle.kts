@@ -44,21 +44,21 @@ chaquopy {
     defaultConfig {
         version = "3.11"
         pip {
-            install("fastapi>=0.115.0")
-            install("uvicorn>=0.30.0")
-            install("python-multipart>=0.0.12")
-            install("pillow>=11.0.0")
-            install("pypdf>=5.0.0")
-            install("fpdf2>=2.8.0")
-            install("fonttools>=4.54.0")
-            install("python-pptx>=1.0.0")
-            install("python-docx>=1.1.0")
-            install("openpyxl>=3.1.5")
-            install("markdown>=3.7")
-            install("beautifulsoup4>=4.12.3")
-            install("lxml>=5.3.0")
-            install("cryptography>=44.0.0")
-            install("msoffcrypto-tool>=5.4.0")
+            install("fastapi")
+            install("uvicorn")
+            install("python-multipart")
+            install("pillow")
+            install("pypdf")
+            install("fpdf2")
+            install("fonttools")
+            install("python-pptx")
+            install("python-docx")
+            install("openpyxl")
+            install("markdown")
+            install("beautifulsoup4")
+            install("lxml")
+            install("cryptography")
+            install("msoffcrypto-tool")
         }
     }
 }
